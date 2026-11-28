@@ -47,7 +47,7 @@ const API = {
       if (knownKey && passMap && passMap[knownKey]) {
         headers['x-project-password'] = passMap[knownKey];
       }
-    } catch (e) {}
+    } catch (e) { }
 
     const res = await fetch(url, {
       credentials: 'same-origin',
@@ -241,10 +241,11 @@ const API = {
     return await res.json();
   },
 
-  async setFolderComments(projectId, folderId, allowComments, name = null, hideBrandName = undefined, allowShare = undefined, color = undefined, password = undefined) {
+  async setFolderComments(projectId, folderId, allowComments, name = null, hideBrandName = undefined, allowShare = undefined, color = undefined, password = undefined, photoMosaic = undefined) {
     const body = { allowComments, name, hideBrandName, allowShare };
     if (color !== undefined) body.color = color;
     if (password !== undefined) body.password = password;
+    if (photoMosaic !== undefined) body.photoMosaic = photoMosaic;
     const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/folders/${encodeURIComponent(folderId)}/comments`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -300,13 +301,13 @@ const API = {
   async verifyPassword(projectOrSlug, password) {
     const payload = (projectOrSlug && typeof projectOrSlug === 'object')
       ? {
-          projectId: projectOrSlug.projectId || projectOrSlug.id || null,
-          shortCode: projectOrSlug.shortCode || null,
-          slug: projectOrSlug.slug || null,
-          folderId: projectOrSlug.folderId || null,
-          videoId: projectOrSlug.videoId || null,
-          password
-        }
+        projectId: projectOrSlug.projectId || projectOrSlug.id || null,
+        shortCode: projectOrSlug.shortCode || null,
+        slug: projectOrSlug.slug || null,
+        folderId: projectOrSlug.folderId || null,
+        videoId: projectOrSlug.videoId || null,
+        password
+      }
       : { slug: projectOrSlug, password };
     const res = await fetch('/api/projects/verify-password', {
       method: 'POST',
@@ -462,7 +463,7 @@ const API = {
 
       xhr.onload = () => {
         let json = null;
-        try { json = JSON.parse(xhr.responseText); } catch (e) {}
+        try { json = JSON.parse(xhr.responseText); } catch (e) { }
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve(json);
         } else {

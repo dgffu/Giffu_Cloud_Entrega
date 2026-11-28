@@ -1397,6 +1397,9 @@ class EntregaApp {
   }
 
   get galleryViewMode() {
+    if (this.isClientMode && this.isClientPhotoMosaicActive()) {
+      return 'grid';
+    }
     // Se estiver ativamente em sessão de colunas (navegando dentro da visualização em colunas),
     // permanece em colunas até que o usuário clique expressamente no botão de galeria (grid)
     // ou abra um arquivo no player.
@@ -1694,6 +1697,333 @@ class EntregaApp {
     if (mime.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi|flv|wmv|prores)$/i.test(name)) return 'video';
     if (['application/zip', 'application/x-zip-compressed', 'application/x-rar-compressed', 'application/vnd.rar', 'application/x-7z-compressed'].includes(mime) || /\.(zip|rar|7z|tar|gz|bz2)$/i.test(name)) return 'archive';
     return item.type || 'file';
+  }
+
+  isPhotoItem(item) {
+    if (!item) return false;
+    if (this.getItemType(item) !== 'image') return false;
+    const ext = (this.getFileExtension(item) || '').replace(/^\./, '').toLowerCase();
+    if (item.subType === 'psd' || item.subType === 'ai' || ext === 'psd' || ext === 'ai') return false;
+    return true;
+  }
+
+  folderHasOnlyPhotos(folder, proj) {
+    if (!folder || !proj) return false;
+    const folderSet = this.getDescendantFolderIds(proj, folder.id);
+    const items = (proj.videos || []).filter(v => folderSet.has(v.driveFolderId || v.folderId));
+    if (items.length === 0) {
+      // Em modo cliente, se subpastas filhas ainda estiverem trancadas com senha própria, permite manter o estado se houver subpastas
+      if (this.isClientMode && (proj.folders || []).some(f => f.parentId === folder.id)) {
+        return true;
+      }
+      return false;
+    }
+    return items.every(v => this.isPhotoItem(v));
+  }
+
+  projectHasOnlyPhotos(proj) {
+    if (!proj || proj.isFile || proj.isIsolatedFile) return false;
+    const items = proj.videos || [];
+    if (items.length === 0) {
+      if (this.isClientMode && (proj.folders || []).length > 0 && proj.photoMosaic) {
+        return true;
+      }
+      return false;
+    }
+    return items.every(v => this.isPhotoItem(v));
+  }
+
+  isPhotoMosaicEnabledForFolder(folder, proj) {
+    if (!proj) return false;
+    if (folder) {
+      if (folder.photoMosaic !== undefined && folder.photoMosaic !== null) {
+        return Boolean(folder.photoMosaic);
+      }
+      const scopedFolderId = this.scopedFolderId;
+      let curr = folder;
+      const foldersMap = new Map((proj.folders || []).map(f => [f.id, f]));
+      const visited = new Set([folder.id]);
+      while (curr && curr.parentId) {
+        if (scopedFolderId && curr.id === scopedFolderId) break;
+        const parent = foldersMap.get(curr.parentId);
+        if (!parent || visited.has(parent.id)) break;
+        visited.add(parent.id);
+        if (parent.photoMosaic !== undefined && parent.photoMosaic !== null) {
+          return Boolean(parent.photoMosaic);
+        }
+        if (scopedFolderId && parent.id === scopedFolderId) break;
+        curr = parent;
+      }
+    }
+    return Boolean(proj.photoMosaic);
+  }
+
+  isClientPhotoMosaicActive(proj = this.selectedProject, targetFolder = undefined) {
+    if (!this.isClientMode || !proj || proj.isFile || proj.isIsolatedFile) return false;
+    const folders = proj.folders || [];
+    let activeFolder = targetFolder;
+    if (activeFolder === undefined) {
+      if (this.currentFolderId) {
+        activeFolder = folders.find(f => f.id === this.currentFolderId) || null;
+      }
+      if (!activeFolder && this.scopedFolderId) {
+        activeFolder = folders.find(f => f.id === this.scopedFolderId) || null;
+      }
+    }
+    if (!this.isPhotoMosaicEnabledForFolder(activeFolder, proj)) return false;
+    if (activeFolder) {
+      return this.folderHasOnlyPhotos(activeFolder, proj);
+    }
+    return this.projectHasOnlyPhotos(proj);
+  }
+
+  getPhotoNumericRatio(item) {
+    if (!item) return 1.5;
+    if (this._measuredPhotoRatios && this._measuredPhotoRatios.has(item.id)) {
+      return this._measuredPhotoRatios.get(item.id);
+    }
+    const w = Number(item.width) || 0;
+    const h = Number(item.height) || 0;
+    if (w > 0 && h > 0) {
+      return Math.min(3.2, Math.max(0.35, w / h));
+    }
+    const dimStr = String(item.dimensions || item.resolution || '').trim();
+    const m = dimStr.match(/^(\d+)\s*[x×]\s*(\d+)$/i);
+    if (m) {
+      const dw = parseInt(m[1], 10);
+      const dh = parseInt(m[2], 10);
+      if (dw > 0 && dh > 0) {
+        return Math.min(3.2, Math.max(0.35, dw / dh));
+      }
+    }
+    const arMap = {
+      '16:9': 16 / 9,
+      '9:16': 9 / 16,
+      '3:2': 3 / 2,
+      '2:3': 2 / 3,
+      '4:3': 4 / 3,
+      '3:4': 3 / 4,
+      '1:1': 1
+    };
+    if (item.aspectRatio && arMap[item.aspectRatio]) {
+      return arMap[item.aspectRatio];
+    }
+    return 1.5;
+  }
+
+  partitionPhotoMosaicRows(items, containerWidth = 0) {
+    const maxPerRow = 6;
+    const vw = window.innerWidth || 1280;
+    const effectiveWidth = containerWidth > 180 ? containerWidth : Math.max(280, vw - (vw <= 640 ? 32 : 80));
+    let targetRowHeight;
+    if (vw <= 640) {
+      targetRowHeight = Math.max(104, Math.min(128, effectiveWidth * 0.31));
+    } else if (vw <= 1024) {
+      targetRowHeight = Math.max(150, Math.min(190, effectiveWidth * 0.22));
+    } else {
+      targetRowHeight = Math.max(195, Math.min(245, effectiveWidth * 0.16));
+    }
+    const targetSum = Math.max(2.2, effectiveWidth / targetRowHeight);
+
+    const rows = [];
+    let currentRow = [];
+    let currentSum = 0;
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const ratio = this.getPhotoNumericRatio(item);
+
+      if (currentRow.length === 0) {
+        currentRow.push({ item, ratio });
+        currentSum = ratio;
+        continue;
+      }
+
+      const nextSum = currentSum + ratio;
+      const nextLen = currentRow.length + 1;
+
+      if (nextLen > maxPerRow) {
+        rows.push({ entries: currentRow, sum: currentSum, partial: false, spacerGrow: 0 });
+        currentRow = [{ item, ratio }];
+        currentSum = ratio;
+        continue;
+      }
+
+      if (nextSum >= targetSum) {
+        const diffWithout = Math.abs(targetSum - currentSum);
+        const diffWith = Math.abs(nextSum - targetSum);
+        if (diffWith <= diffWithout * 1.15 || (currentRow.length === 1 && nextSum <= targetSum * 1.6)) {
+          currentRow.push({ item, ratio });
+          currentSum = nextSum;
+          rows.push({ entries: currentRow, sum: currentSum, partial: false, spacerGrow: 0 });
+          currentRow = [];
+          currentSum = 0;
+        } else {
+          rows.push({ entries: currentRow, sum: currentSum, partial: false, spacerGrow: 0 });
+          currentRow = [{ item, ratio }];
+          currentSum = ratio;
+        }
+      } else {
+        currentRow.push({ item, ratio });
+        currentSum = nextSum;
+      }
+    }
+
+    if (currentRow.length > 0) {
+      const isPartial = currentSum < targetSum * 0.78 && currentRow.length < maxPerRow;
+      rows.push({
+        entries: currentRow,
+        sum: currentSum,
+        partial: isPartial,
+        spacerGrow: isPartial ? Math.max(0, targetSum - currentSum) : 0
+      });
+    }
+
+    return rows;
+  }
+
+  renderMosaicPhotoTile(item, ratio, idx) {
+    const isSelected = this.isSelectionMode && this.selectedMediaIds && this.selectedMediaIds.has(item.id);
+    const isHighlighted = Boolean(this.highlightedMediaId && this.highlightedMediaId === item.id);
+    const isProtected = this.isVideoPasswordProtected(item, this.selectedProject);
+    const isLockedClient = this.isVideoLockedForClient(item, this.selectedProject);
+    const previewSize = (window.innerWidth || 1280) <= 640 ? 400 : 600;
+    const mosaicImgSrc = item.customThumbnailUrl
+      || (item.driveFileId
+        ? `/api/stream/preview?drive=${encodeURIComponent(item.driveFileId)}&size=${previewSize}`
+        : (item.previewUrl || item.thumbnailUrl || item.url));
+    const hasExplicitDims = Boolean((item.width && item.height) || /\d+\s*[x×]\s*\d+/i.test(String(item.dimensions || item.resolution || '')));
+
+    return `
+      <div class="video-card mosaic-photo-tile ${isSelected ? 'selected-for-batch' : ''} ${isHighlighted ? 'highlighted-search-item' : ''} ${isLockedClient ? 'locked-media-card' : ''}"
+           data-video-id="${item.id}"
+           data-type="image"
+           data-ratio="${ratio.toFixed(4)}"
+           data-has-dims="${hasExplicitDims ? '1' : '0'}"
+           style="flex: ${ratio.toFixed(4)} 1 0px; aspect-ratio: ${ratio.toFixed(4)};">
+        ${this.isSelectionMode ? `
+          <div class="media-checkbox-container ${isSelected ? 'checked' : ''}" data-id="${item.id}" title="${isSelected ? 'Desmarcar' : 'Selecionar'}">
+            ${isSelected ? `
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>
+            ` : ''}
+          </div>
+        ` : ''}
+
+        ${isProtected && isLockedClient ? `
+          <div class="card-lock-badge" title="Arquivo protegido por senha">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
+          </div>
+        ` : ''}
+
+        ${isLockedClient ? `
+          <div class="card-file-display card-locked-display" style="width: 100%; height: 100%;">
+            <div class="file-icon-box locked-box">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>
+              </svg>
+            </div>
+          </div>
+        ` : `
+          <img class="mosaic-photo-img"
+               src="${mosaicImgSrc}"
+               alt="${this.escapeHtml(this.getDisplayTitle(item))}"
+               loading="${idx < 18 ? 'eager' : 'lazy'}"
+               fetchpriority="${idx < 6 ? 'high' : 'auto'}"
+               decoding="async"
+               onerror="window.handleMediaThumbError && window.handleMediaThumbError(this, '${item.driveFileId || ''}', '${item.url || ''}')" />
+        `}
+      </div>
+    `;
+  }
+
+  buildClientPhotoMosaicHtml(items, containerWidth = 0) {
+    const rows = this.partitionPhotoMosaicRows(items, containerWidth);
+    let globalIdx = 0;
+    const rowsHtml = rows.map(row => {
+      const tilesHtml = row.entries.map(({ item, ratio }) => {
+        const html = this.renderMosaicPhotoTile(item, ratio, globalIdx);
+        globalIdx++;
+        return html;
+      }).join('');
+      const spacerHtml = row.partial && row.spacerGrow > 0.01
+        ? `<div class="photo-mosaic-spacer" aria-hidden="true" style="flex: ${row.spacerGrow.toFixed(4)} 1 0px;"></div>`
+        : '';
+      return `<div class="photo-mosaic-row">${tilesHtml}${spacerHtml}</div>`;
+    }).join('');
+
+    return `
+      <div class="client-photo-mosaic" id="clientPhotoMosaic">
+        ${rowsHtml}
+      </div>
+    `;
+  }
+
+  reflowClientPhotoMosaic(container) {
+    const mosaicEl = (container || document).querySelector('#clientPhotoMosaic');
+    if (!mosaicEl) return;
+    const tileEls = Array.from(mosaicEl.querySelectorAll('.mosaic-photo-tile'));
+    if (tileEls.length === 0) return;
+
+    const proj = this.selectedProject;
+    if (!proj) return;
+    const videosMap = new Map((proj.videos || []).map(v => [v.id, v]));
+    const items = [];
+    const tileMap = new Map();
+
+    for (const tile of tileEls) {
+      const vidId = tile.getAttribute('data-video-id');
+      const item = videosMap.get(vidId);
+      if (item) {
+        items.push(item);
+        tileMap.set(vidId, tile);
+      }
+    }
+    if (items.length === 0) return;
+
+    const width = mosaicEl.clientWidth || 0;
+    const rows = this.partitionPhotoMosaicRows(items, width);
+
+    const frag = document.createDocumentFragment();
+    for (const row of rows) {
+      const rowDiv = document.createElement('div');
+      rowDiv.className = 'photo-mosaic-row';
+      for (const { item, ratio } of row.entries) {
+        const tile = tileMap.get(item.id);
+        if (tile) {
+          const rStr = ratio.toFixed(4);
+          tile.style.flex = `${rStr} 1 0px`;
+          tile.style.aspectRatio = rStr;
+          tile.setAttribute('data-ratio', rStr);
+          rowDiv.appendChild(tile);
+        }
+      }
+      if (row.partial && row.spacerGrow > 0.01) {
+        const spacer = document.createElement('div');
+        spacer.className = 'photo-mosaic-spacer';
+        spacer.setAttribute('aria-hidden', 'true');
+        spacer.style.flex = `${row.spacerGrow.toFixed(4)} 1 0px`;
+        rowDiv.appendChild(spacer);
+      }
+      frag.appendChild(rowDiv);
+    }
+
+    mosaicEl.innerHTML = '';
+    mosaicEl.appendChild(frag);
+  }
+
+  cleanupMosaicListeners() {
+    if (this._mosaicResizeHandler) {
+      window.removeEventListener('resize', this._mosaicResizeHandler);
+      this._mosaicResizeHandler = null;
+    }
+    if (this._mosaicResizeTimer) {
+      clearTimeout(this._mosaicResizeTimer);
+      this._mosaicResizeTimer = null;
+    }
+    if (this._mosaicReflowRaf) {
+      cancelAnimationFrame(this._mosaicReflowRaf);
+      this._mosaicReflowRaf = null;
+    }
   }
 
   getDisplayTitle(item) {
@@ -2907,6 +3237,19 @@ class EntregaApp {
       checkAllowShare.checked = Boolean(isShare);
     }
 
+    const rowPhotoMosaic = document.getElementById('rowEditFolderPhotoMosaic');
+    const checkPhotoMosaic = document.getElementById('editFolderPhotoMosaic');
+    const onlyPhotosInFolder = this.folderHasOnlyPhotos(folder, proj);
+    if (rowPhotoMosaic) {
+      rowPhotoMosaic.style.display = onlyPhotosInFolder ? 'flex' : 'none';
+    }
+    if (checkPhotoMosaic) {
+      const isMosaic = (folder.photoMosaic !== undefined && folder.photoMosaic !== null)
+        ? Boolean(folder.photoMosaic)
+        : this.isPhotoMosaicEnabledForFolder(folder, proj);
+      checkPhotoMosaic.checked = onlyPhotosInFolder ? isMosaic : false;
+    }
+
     modal.classList.add('open');
   }
 
@@ -2977,6 +3320,7 @@ class EntregaApp {
         allowComments: proj.allowComments !== undefined ? proj.allowComments : true,
         allowShare: proj.allowShare !== undefined ? proj.allowShare : true,
         hideBrandName: Boolean(proj.hideBrandName),
+        photoMosaic: this.folderHasOnlyPhotos(folder, proj) ? this.isPhotoMosaicEnabledForFolder(folder, proj) : false,
         year: proj.year || (proj.division || new Date().getFullYear().toString())
       });
 
@@ -3340,6 +3684,7 @@ class EntregaApp {
       this.playerInstance = null;
     }
     this.cleanupPhotoFullscreen();
+    this.cleanupMosaicListeners();
     this.selectedProject = null;
     this.selectedVideo = null;
     this.currentFolderId = null;
@@ -3367,6 +3712,7 @@ class EntregaApp {
       this.playerInstance = null;
     }
     this.cleanupPhotoFullscreen();
+    this.cleanupMosaicListeners();
     // Ao abrir um diretório a partir da barra lateral ou lobby, respeita a preferência configurada do projeto
     this._isColumnsNavActive = false;
     this.selectedProject = proj;
@@ -4528,6 +4874,7 @@ class EntregaApp {
       this.playerInstance = null;
     }
     this.cleanupPhotoFullscreen();
+    this.cleanupMosaicListeners();
 
     const gData = this.getGalleryData() || { proj: this.selectedProject, folders: (this.selectedProject?.folders || []) };
 
@@ -5498,6 +5845,7 @@ class EntregaApp {
       this.playerInstance = null;
     }
     this.cleanupPhotoFullscreen();
+    this.cleanupMosaicListeners();
 
     // Empty state when no projects exist
     if (!this.selectedProject || !this.data.projects || this.data.projects.length === 0) {
@@ -5678,24 +6026,26 @@ class EntregaApp {
           ` : ''}
 
           <!-- Toggle de Visualização: Galeria vs Colunas (macOS Style) -->
-          <div class="view-mode-toggle-group" role="group" aria-label="Modo de visualização">
-            <button class="view-mode-btn ${this.galleryViewMode !== 'columns' ? 'active' : ''}" 
-                    id="btnViewModeGrid" 
-                    type="button" 
-                    title="Visualização em Galeria (Grade)">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M4 4h7v7H4V4zm9 0h7v7h-7V4zm-9 9h7v7H4v-7zm9 0h7v7h-7v-7z"/>
-              </svg>
-            </button>
-            <button class="view-mode-btn ${this.galleryViewMode === 'columns' ? 'active' : ''}" 
-                    id="btnViewModeColumns" 
-                    type="button" 
-                    title="Visualização em Colunas">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M4 4h4v16H4V4zm6 0h4v16h-4V4zm6 0h4v16h-4V4z"/>
-              </svg>
-            </button>
-          </div>
+          ${!gData.isClientMosaic ? `
+            <div class="view-mode-toggle-group" role="group" aria-label="Modo de visualização">
+              <button class="view-mode-btn ${this.galleryViewMode !== 'columns' ? 'active' : ''}" 
+                      id="btnViewModeGrid" 
+                      type="button" 
+                      title="Visualização em Galeria (Grade)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M4 4h7v7H4V4zm9 0h7v7h-7V4zm-9 9h7v7H4v-7zm9 0h7v7h-7v-7z"/>
+                </svg>
+              </button>
+              <button class="view-mode-btn ${this.galleryViewMode === 'columns' ? 'active' : ''}" 
+                      id="btnViewModeColumns" 
+                      type="button" 
+                      title="Visualização em Colunas">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M4 4h4v16H4V4zm6 0h4v16h-4V4zm6 0h4v16h-4V4z"/>
+                </svg>
+              </button>
+            </div>
+          ` : ''}
 
           <!-- Botão Selecionar -->
           <button class="btn-secondary ${this.isSelectionMode ? 'active-select-btn' : ''}" id="btnToggleSelectionMode" title="Ativar ou desativar caixas de seleção">
@@ -6089,6 +6439,7 @@ class EntregaApp {
         fileCount: 0,
         filteredItems: [],
         showCopyLinkBtn: false,
+        isClientMosaic: false,
         subfoldersAtLevel: []
       };
     }
@@ -6200,6 +6551,7 @@ class EntregaApp {
       ? this.isShareAllowedForFolder(targetFolderForCopy, proj)
       : (proj.allowShare !== false);
     const showCopyLinkBtn = (!this.isClientMode) || isShareAllowed;
+    const isClientMosaic = this.isClientPhotoMosaicActive(proj, currentFolder || scopedFolder || null);
 
     return {
       proj,
@@ -6229,7 +6581,8 @@ class EntregaApp {
       totalSelectable,
       selectedCount,
       isAllSelected,
-      showCopyLinkBtn
+      showCopyLinkBtn,
+      isClientMosaic
     };
   }
 
@@ -6693,6 +7046,10 @@ class EntregaApp {
           </div>
         `;
       }
+    } else if (gData.isClientMosaic) {
+      const containerEl = document.getElementById('galleryDynamicArea') || document.getElementById('mainContentArea');
+      const estWidth = containerEl ? containerEl.clientWidth : 0;
+      itemsGridHtml = this.buildClientPhotoMosaicHtml(filteredItems, estWidth);
     } else {
       itemsGridHtml = `
         <div class="video-grid" id="videoGrid">
@@ -7814,6 +8171,58 @@ class EntregaApp {
       }
     });
 
+    // Client Photo Mosaic: exact container width reflow, measured aspect ratios & resize listener
+    this.cleanupMosaicListeners();
+    if (gData.isClientMosaic) {
+      const mosaicEl = container.querySelector('#clientPhotoMosaic');
+      if (mosaicEl) {
+        if (!this._measuredPhotoRatios) this._measuredPhotoRatios = new Map();
+        const scheduleReflow = () => {
+          if (this._mosaicReflowRaf) return;
+          this._mosaicReflowRaf = requestAnimationFrame(() => {
+            this._mosaicReflowRaf = null;
+            this.reflowClientPhotoMosaic(container);
+          });
+        };
+
+        // Refina proporções reais caso alguma foto não possuísse dimensões nos metadados do Drive/Cloud
+        mosaicEl.querySelectorAll('.mosaic-photo-tile').forEach(tile => {
+          const img = tile.querySelector('.mosaic-photo-img');
+          if (!img) return;
+          const vidId = tile.getAttribute('data-video-id');
+          const applyNaturalRatio = () => {
+            if (!img.naturalWidth || !img.naturalHeight || !vidId) return;
+            const realRatio = Math.min(3.2, Math.max(0.35, img.naturalWidth / img.naturalHeight));
+            const prevRatio = parseFloat(tile.getAttribute('data-ratio') || '1.5');
+            this._measuredPhotoRatios.set(vidId, realRatio);
+            if (Math.abs(realRatio - prevRatio) > 0.04) {
+              scheduleReflow();
+            }
+          };
+          if (img.complete && img.naturalWidth) {
+            applyNaturalRatio();
+          } else if (tile.getAttribute('data-has-dims') !== '1') {
+            img.addEventListener('load', applyNaturalRatio, { once: true });
+          }
+        });
+
+        let lastWidth = mosaicEl.clientWidth || 0;
+        this._mosaicResizeHandler = () => {
+          if (this._mosaicResizeTimer) clearTimeout(this._mosaicResizeTimer);
+          this._mosaicResizeTimer = setTimeout(() => {
+            const curEl = container.querySelector('#clientPhotoMosaic');
+            if (!curEl) return;
+            const curW = curEl.clientWidth || 0;
+            if (Math.abs(curW - lastWidth) > 12) {
+              lastWidth = curW;
+              this.reflowClientPhotoMosaic(container);
+            }
+          }, 90);
+        };
+        window.addEventListener('resize', this._mosaicResizeHandler, { passive: true });
+      }
+    }
+
     // macOS Columns Navigation Events & Keyboard Listeners
     if (this.galleryViewMode === 'columns') {
       this.bindColumnsNavigationEvents(container, gData);
@@ -8258,6 +8667,12 @@ class EntregaApp {
         window.history.pushState({}, '', targetUrl);
 
         if (subFolderObj && this.isFolderLockedForClient(subFolderObj, activeProj)) {
+          this.render();
+          return;
+        }
+
+        if (this.isClientMode && this.isClientPhotoMosaicActive(activeProj, subFolderObj)) {
+          this._isColumnsNavActive = false;
           this.render();
           return;
         }
@@ -8887,6 +9302,7 @@ class EntregaApp {
       this.playerInstance = null;
     }
     this.cleanupPhotoFullscreen();
+    this.cleanupMosaicListeners();
 
     if (!this.selectedProject || !this.selectedVideo) {
       this.currentView = this.isClientMode ? 'client_gallery' : 'author';
@@ -11083,6 +11499,7 @@ class EntregaApp {
   openEditProjectModal(proj) {
     const modal = document.getElementById('modalEditProject');
     if (!modal) return;
+    this.editingProject = proj;
 
     const loaderEl = document.getElementById('editDirectoryLoading');
     if (loaderEl) loaderEl.style.display = 'none';
@@ -11108,6 +11525,15 @@ class EntregaApp {
     if (checkEditHideBrand) checkEditHideBrand.checked = proj.hideBrandName !== false;
     const checkEditAllowShare = document.getElementById('editProjAllowShare');
     if (checkEditAllowShare) checkEditAllowShare.checked = proj.allowShare !== false;
+    const rowEditProjMosaic = document.getElementById('rowEditProjPhotoMosaic');
+    const checkEditProjMosaic = document.getElementById('editProjPhotoMosaic');
+    const onlyPhotosInProj = this.projectHasOnlyPhotos(proj);
+    if (rowEditProjMosaic) {
+      rowEditProjMosaic.style.display = onlyPhotosInProj ? 'flex' : 'none';
+    }
+    if (checkEditProjMosaic) {
+      checkEditProjMosaic.checked = onlyPhotosInProj ? Boolean(proj.photoMosaic) : false;
+    }
     const catSelect = document.getElementById('editProjCategory');
     if (catSelect) catSelect.value = proj.category || defaultCat;
     const divSelect = document.getElementById('editProjDivision');
@@ -13124,7 +13550,8 @@ class EntregaApp {
     // Form Edit Project Submit
     document.getElementById('formEditProject')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!this.selectedProject) return;
+      const targetProject = this.editingProject || this.selectedProject;
+      if (!targetProject) return;
 
       const name = document.getElementById('editProjName').value.trim();
       const clientName = document.getElementById('editProjClient').value.trim();
@@ -13140,6 +13567,10 @@ class EntregaApp {
       const allowShare = document.getElementById('editProjAllowShare')
         ? document.getElementById('editProjAllowShare').checked
         : true;
+      const rowEditProjMosaic = document.getElementById('rowEditProjPhotoMosaic');
+      const photoMosaic = (rowEditProjMosaic && rowEditProjMosaic.style.display !== 'none')
+        ? Boolean(document.getElementById('editProjPhotoMosaic')?.checked)
+        : undefined;
 
       const loaderEl = document.getElementById('editDirectoryLoading');
       const submitBtn = document.getElementById('btnSubmitEditProject') || e.target.querySelector('button[type="submit"]');
@@ -13167,7 +13598,7 @@ class EntregaApp {
           if (user) this.authorSession = user;
         }
 
-        const updated = await window.API.updateProject(this.selectedProject.id, {
+        const projPayload = {
           name,
           clientName,
           category,
@@ -13177,10 +13608,17 @@ class EntregaApp {
           allowComments,
           allowShare,
           hideBrandName
-        });
+        };
+        if (photoMosaic !== undefined) {
+          projPayload.photoMosaic = photoMosaic;
+        }
+        const updated = await window.API.updateProject(targetProject.id, projPayload);
 
         await this.fetchData();
-        this.selectedProject = updated;
+        if (this.selectedProject && this.selectedProject.id === updated.id) {
+          this.selectedProject = updated;
+        }
+        this.editingProject = null;
         document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
         window.showToast('Diretório e configurações atualizados!');
         const mainContentArea = document.getElementById('mainContentArea');
@@ -13320,6 +13758,10 @@ class EntregaApp {
       const allowShare = document.getElementById('editFolderAllowShare')
         ? document.getElementById('editFolderAllowShare').checked
         : true;
+      const rowEditFolderMosaic = document.getElementById('rowEditFolderPhotoMosaic');
+      const photoMosaic = (rowEditFolderMosaic && rowEditFolderMosaic.style.display !== 'none')
+        ? Boolean(document.getElementById('editFolderPhotoMosaic')?.checked)
+        : undefined;
       const rawPasswordInput = document.getElementById('editFolderPassword')
         ? document.getElementById('editFolderPassword').value.trim()
         : '';
@@ -13335,10 +13777,11 @@ class EntregaApp {
           btnSave.textContent = 'Salvando...';
         }
 
-        await window.API.setFolderComments(proj.id, folder.id, allowComments, name, hideBrandName, allowShare, undefined, passwordToSave);
+        await window.API.setFolderComments(proj.id, folder.id, allowComments, name, hideBrandName, allowShare, undefined, passwordToSave, photoMosaic);
         folder.allowComments = allowComments;
         folder.hideBrandName = hideBrandName;
         folder.allowShare = allowShare;
+        if (photoMosaic !== undefined) folder.photoMosaic = photoMosaic;
         folder.password = passwordToSave || null;
         folder.hasOwnPassword = Boolean(passwordToSave);
         if (name) folder.name = name;
@@ -13347,6 +13790,7 @@ class EntregaApp {
           pFolder.allowComments = allowComments;
           pFolder.hideBrandName = hideBrandName;
           pFolder.allowShare = allowShare;
+          if (photoMosaic !== undefined) pFolder.photoMosaic = photoMosaic;
           pFolder.password = passwordToSave || null;
           pFolder.hasOwnPassword = Boolean(passwordToSave);
           if (name) pFolder.name = name;

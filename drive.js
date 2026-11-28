@@ -184,6 +184,8 @@ function toImage(file, classifyResolution) {
     thumbnailUrl: `/api/stream?drive=${file.id}`,
     driveFileId: file.id,
     fileName: String(file.name || 'foto.jpg'),
+    width: hasDims ? width : null,
+    height: hasDims ? height : null,
     resolution: hasDims ? `${width}x${height}` : 'Foto',
     dimensions: hasDims ? `${width}x${height}` : '',
     size: formatSize(file.size),

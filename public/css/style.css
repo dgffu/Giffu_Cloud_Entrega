@@ -9472,3 +9472,86 @@ body.video-fullscreen-active .mobile-portrait-guard {
   color: var(--brand-orange);
 }
 
+/* ==========================================================================
+   Client Photo Mosaic (Pastas/Subpastas apenas com fotos)
+   ========================================================================== */
+.client-photo-mosaic {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 16px 0;
+  width: 100%;
+}
+
+.photo-mosaic-row {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+}
+
+.photo-mosaic-spacer {
+  pointer-events: none;
+  min-width: 0;
+}
+
+.video-card.mosaic-photo-tile {
+  position: relative;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  background-color: var(--bg-tertiary);
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: opacity 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.video-card.mosaic-photo-tile:hover {
+  transform: none;
+}
+
+.mosaic-photo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.video-card.mosaic-photo-tile:hover .mosaic-photo-img {
+  transform: scale(1.025);
+}
+
+.video-card.mosaic-photo-tile .media-checkbox-container {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 6;
+}
+
+@media (max-width: 640px) {
+  .client-photo-mosaic {
+    gap: 6px;
+    margin: 6px 0 12px 0;
+  }
+
+  .photo-mosaic-row {
+    gap: 4px;
+  }
+
+  .video-card.mosaic-photo-tile {
+    border-radius: 3px;
+  }
+
+  .video-card.mosaic-photo-tile .media-checkbox-container {
+    top: 5px;
+    left: 5px;
+    width: 22px;
+    height: 22px;
+  }
+}
+
+

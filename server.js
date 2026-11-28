@@ -213,6 +213,7 @@ function applyMirror(target, draft) {
   const oldFolderBrand = new Map((target.folders || []).map(f => [f.id, f.hideBrandName]));
   const oldFolderPassword = new Map((target.folders || []).map(f => [f.id, f.password]));
   const oldFolderColor = new Map((target.folders || []).map(f => [f.id, f.color]));
+  const oldFolderMosaic = new Map((target.folders || []).map(f => [f.id, f.photoMosaic]));
   (draft.folders || []).forEach(f => {
     if (!f.shortCode && oldFolderCodes.has(f.id)) {
       f.shortCode = oldFolderCodes.get(f.id);
@@ -231,6 +232,9 @@ function applyMirror(target, draft) {
     }
     if (f.color === undefined && oldFolderColor.has(f.id) && oldFolderColor.get(f.id)) {
       f.color = oldFolderColor.get(f.id);
+    }
+    if (f.photoMosaic === undefined && oldFolderMosaic.has(f.id) && oldFolderMosaic.get(f.id) !== undefined) {
+      f.photoMosaic = oldFolderMosaic.get(f.id);
     }
   });
 
@@ -717,7 +721,7 @@ app.delete('/api/accounts/:id', requireAuthor, (req, res) => {
 
 // 2. Create project
 app.post('/api/projects', requireAuthor, async (req, res) => {
-  const { name, year, clientName, driveLink, password, allowComments, allowShare, hideBrandName, category, divisionId } = req.body;
+  const { name, year, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, category, divisionId } = req.body;
 
   if (!name) {
     return res.status(400).json({ error: 'Nome do projeto é obrigatório' });
@@ -772,6 +776,7 @@ app.post('/api/projects', requireAuthor, async (req, res) => {
     allowComments: allowComments !== undefined ? Boolean(allowComments) : true,
     allowShare: allowShare !== undefined ? Boolean(allowShare) : true,
     hideBrandName: hideBrandName !== undefined ? Boolean(hideBrandName) : true,
+    photoMosaic: Boolean(photoMosaic),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     videos: []
@@ -808,6 +813,9 @@ app.post('/api/projects', requireAuthor, async (req, res) => {
 
   if (newProject.driveLink && Array.isArray(newProject.videos) && newProject.videos.length > 0) {
     syncQueueManager.enqueueVideosFromProject(newProject, userDb);
+    if (newProject.photoMosaic) {
+      warmMosaicPreviewsForProject(newProject, currentDb);
+    }
   }
 
   res.status(201).json(newProject);
@@ -821,7 +829,7 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
     return res.status(400).json({ error: 'Projeto não encontrado' });
   }
 
-  const { name, clientName, driveLink, password, allowComments, allowShare, hideBrandName, year, category, divisionId, color } = req.body;
+  const { name, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, year, category, divisionId, color } = req.body;
 
   // Espelha primeiro sobre uma cópia com os tokens do autor
   const draft = JSON.parse(JSON.stringify(probe));
@@ -867,6 +875,7 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
   if (allowComments !== undefined) existing.allowComments = Boolean(allowComments);
   if (allowShare !== undefined) existing.allowShare = Boolean(allowShare);
   if (hideBrandName !== undefined) existing.hideBrandName = Boolean(hideBrandName);
+  if (photoMosaic !== undefined) existing.photoMosaic = Boolean(photoMosaic);
   
   if (category !== undefined) {
     existing.category = String(category).trim();
@@ -898,6 +907,10 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
   existing.updatedAt = new Date().toISOString();
   currentDb.projects[index] = existing;
   storage.saveUserDb(req.user.id, currentDb);
+
+  if (existing.photoMosaic) {
+    warmMosaicPreviewsForProject(existing, currentDb);
+  }
 
   res.json(existing);
 });
@@ -955,7 +968,7 @@ app.put('/api/projects/:id/folders/:folderId/comments', requireAuthor, async (re
   const folder = (project.folders || []).find(f => f.id === req.params.folderId);
   if (!folder) return res.status(404).json({ error: 'Pasta não encontrada' });
 
-  const { allowComments, allowShare, name, hideBrandName, color, password } = req.body;
+  const { allowComments, allowShare, name, hideBrandName, color, password, photoMosaic } = req.body;
   if (color !== undefined) {
     folder.color = color ? String(color).trim() : null;
   }
@@ -995,10 +1008,20 @@ app.put('/api/projects/:id/folders/:folderId/comments', requireAuthor, async (re
   } else if (hideBrandName !== undefined) {
     folder.hideBrandName = Boolean(hideBrandName);
   }
+  if (photoMosaic === null) {
+    delete folder.photoMosaic;
+  } else if (photoMosaic !== undefined) {
+    folder.photoMosaic = Boolean(photoMosaic);
+  }
 
   project.updatedAt = new Date().toISOString();
   storage.saveUserDb(req.user.id, userDb);
-  res.json({ success: true, folder, color: folder.color, password: folder.password || '', allowComments: folder.allowComments !== undefined ? folder.allowComments : null, allowShare: folder.allowShare !== undefined ? folder.allowShare : null, hideBrandName: folder.hideBrandName });
+
+  if (folder.photoMosaic) {
+    warmMosaicPreviewsForProject(project, userDb, folder.id);
+  }
+
+  res.json({ success: true, folder, color: folder.color, password: folder.password || '', allowComments: folder.allowComments !== undefined ? folder.allowComments : null, allowShare: folder.allowShare !== undefined ? folder.allowShare : null, hideBrandName: folder.hideBrandName, photoMosaic: folder.photoMosaic !== undefined ? folder.photoMosaic : null });
 });
 
 // 3.1.2 Atualizar permissão de comentários e nome para um arquivo/mídia específico (alterando no Google Drive)
@@ -1978,6 +2001,9 @@ app.post('/api/projects/:id/upload', requireAuthor, upload.any(), async (req, re
     project.updatedAt = new Date().toISOString();
     storage.saveUserDb(req.user.id, userDb);
     syncQueueManager.enqueueVideosFromProject(project, userDb);
+    if (project.photoMosaic || (project.folders || []).some(f => f.photoMosaic)) {
+      warmMosaicPreviewsForProject(project, userDb);
+    }
   }
 
   if (uploadedItems.length === 0 && errors.length > 0) {
@@ -2707,6 +2733,9 @@ app.post('/api/drive/sync', requireAuthor, async (req, res) => {
   // Dispara processamento em segundo plano das rendições Frame.io para vídeos novos
   if (project && Array.isArray(project.videos) && project.videos.length > 0) {
     syncQueueManager.enqueueVideosFromProject(project, userDb);
+    if (project.photoMosaic || (project.folders || []).some(f => f.photoMosaic)) {
+      warmMosaicPreviewsForProject(project, currentDb);
+    }
   }
 
   res.json({
@@ -4103,7 +4132,196 @@ app.get('/api/sync/queue', (req, res) => {
   });
 });
 
-// Pré-visualização renderizada de alta resolução para .psd, .ai, .pdf e imagens
+// Pré-visualização renderizada de alta resolução para .psd, .ai, .pdf e imagens (e previews ultrarrápidos para mosaico)
+const previewInflightMap = new Map();
+let activePreviewFetches = 0;
+const previewFetchQueue = [];
+const MAX_CONCURRENT_PREVIEW_FETCHES = 10;
+
+function runWithPreviewFetchSlot(fn) {
+  return new Promise((resolve, reject) => {
+    const run = () => {
+      activePreviewFetches++;
+      Promise.resolve()
+        .then(fn)
+        .then(resolve, reject)
+        .finally(() => {
+          activePreviewFetches--;
+          if (previewFetchQueue.length > 0) {
+            const next = previewFetchQueue.shift();
+            next();
+          }
+        });
+    };
+    if (activePreviewFetches < MAX_CONCURRENT_PREVIEW_FETCHES) {
+      run();
+    } else {
+      previewFetchQueue.push(run);
+    }
+  });
+}
+
+function getCachedPreviewPath(fileId, sizeBucket) {
+  const cacheBase = path.join(PREVIEW_CACHE_DIR, `${fileId}_s${sizeBucket}`);
+  const cacheJpg = `${cacheBase}.jpg`;
+  const cachePng = `${cacheBase}.png`;
+  if (fs.existsSync(cacheJpg) && fs.statSync(cacheJpg).size > 0) {
+    return { path: cacheJpg, contentType: 'image/jpeg' };
+  }
+  if (fs.existsSync(cachePng) && fs.statSync(cachePng).size > 0) {
+    return { path: cachePng, contentType: 'image/png' };
+  }
+  return null;
+}
+
+function downloadDriveThumbToCache(thumbUrl, token, cacheBase, redirectsLeft = 2) {
+  return new Promise((resolve) => {
+    const reqHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+    https.get(thumbUrl, { headers: reqHeaders }, (tres) => {
+      if ([301, 302, 303, 307, 308].includes(tres.statusCode) && tres.headers.location && redirectsLeft > 0) {
+        tres.resume();
+        const nextUrl = tres.headers.location.startsWith('http')
+          ? tres.headers.location
+          : new URL(tres.headers.location, thumbUrl).toString();
+        // Redirects to Google CDN generally don't need Bearer header if cross-origin, keep only for googleapis
+        const nextToken = nextUrl.includes('googleapis.com') ? token : null;
+        return resolve(downloadDriveThumbToCache(nextUrl, nextToken, cacheBase, redirectsLeft - 1));
+      }
+      if (tres.statusCode !== 200) {
+        tres.resume();
+        return resolve(null);
+      }
+      const ctype = tres.headers['content-type'] || 'image/jpeg';
+      const ext = ctype.includes('png') ? '.png' : '.jpg';
+      const targetCachePath = `${cacheBase}${ext}`;
+      const tempPath = `${targetCachePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+      const writeStream = fs.createWriteStream(tempPath);
+
+      tres.pipe(writeStream);
+      writeStream.on('finish', () => {
+        try {
+          if (fs.existsSync(tempPath) && fs.statSync(tempPath).size > 0) {
+            fs.renameSync(tempPath, targetCachePath);
+            return resolve({ path: targetCachePath, contentType: ctype.includes('png') ? 'image/png' : 'image/jpeg' });
+          }
+        } catch (e) {}
+        try { fs.unlinkSync(tempPath); } catch (e) {}
+        resolve(null);
+      });
+      writeStream.on('error', () => {
+        try { fs.unlinkSync(tempPath); } catch (e) {}
+        resolve(null);
+      });
+      tres.on('error', () => {
+        writeStream.destroy();
+        try { fs.unlinkSync(tempPath); } catch (e) {}
+        resolve(null);
+      });
+    }).on('error', () => resolve(null));
+  });
+}
+
+function ensureDrivePreviewCached(userDb, fileId, sizeBucket, video) {
+  const existing = getCachedPreviewPath(fileId, sizeBucket);
+  if (existing) return Promise.resolve(existing);
+
+  const cacheKey = `${fileId}_s${sizeBucket}`;
+  if (previewInflightMap.has(cacheKey)) {
+    return previewInflightMap.get(cacheKey);
+  }
+
+  const cacheBase = path.join(PREVIEW_CACHE_DIR, cacheKey);
+  const promise = runWithPreviewFetchSlot(async () => {
+    const again = getCachedPreviewPath(fileId, sizeBucket);
+    if (again) return again;
+
+    const token = await google.getDriveAccessToken(() => userDb);
+
+    // 1. Tentativa direta com thumbnailLink já conhecido em memória (evita chamada extra de metadados)
+    if (video && video.thumbnailLink) {
+      const fastThumbUrl = video.thumbnailLink.replace(/=s\d+$/, `=s${sizeBucket}`);
+      const fastHit = await downloadDriveThumbToCache(fastThumbUrl, token, cacheBase);
+      if (fastHit) return fastHit;
+    }
+
+    // 2. Busca metadados atualizados do Google Drive
+    const metaUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?supportsAllDrives=true&fields=id,name,mimeType,hasThumbnail,thumbnailLink`;
+    const meta = await new Promise((resolve, reject) => {
+      https.get(metaUrl, { headers: { Authorization: `Bearer ${token}` } }, (mres) => {
+        let b = '';
+        mres.on('data', c => b += c);
+        mres.on('end', () => {
+          try { resolve(JSON.parse(b)); } catch (e) { reject(e); }
+        });
+      }).on('error', reject);
+    });
+
+    if (meta && meta.hasThumbnail && meta.thumbnailLink) {
+      if (video) video.thumbnailLink = meta.thumbnailLink;
+      const thumbUrl = meta.thumbnailLink.replace(/=s\d+$/, `=s${sizeBucket}`);
+      const hit = await downloadDriveThumbToCache(thumbUrl, token, cacheBase);
+      if (hit) return hit;
+    }
+
+    return null;
+  }).catch(() => null).finally(() => {
+    previewInflightMap.delete(cacheKey);
+  });
+
+  previewInflightMap.set(cacheKey, promise);
+  return promise;
+}
+
+function warmMosaicPreviewsForProject(project, userDb, targetFolderId = null) {
+  if (!project || !userDb) return;
+  setImmediate(async () => {
+    try {
+      const folders = project.folders || [];
+      let allowedFolderIds = null;
+      if (targetFolderId) {
+        allowedFolderIds = new Set([targetFolderId]);
+        let added = true;
+        while (added) {
+          added = false;
+          for (const f of folders) {
+            if (allowedFolderIds.has(f.parentId) && !allowedFolderIds.has(f.id)) {
+              allowedFolderIds.add(f.id);
+              added = true;
+            }
+          }
+        }
+      } else if (!project.photoMosaic) {
+        const mosaicRoots = folders.filter(f => f.photoMosaic).map(f => f.id);
+        if (mosaicRoots.length === 0) return;
+        allowedFolderIds = new Set(mosaicRoots);
+        let added = true;
+        while (added) {
+          added = false;
+          for (const f of folders) {
+            if (allowedFolderIds.has(f.parentId) && !allowedFolderIds.has(f.id) && f.photoMosaic !== false) {
+              allowedFolderIds.add(f.id);
+              added = true;
+            }
+          }
+        }
+      }
+
+      const photos = (project.videos || []).filter(v => {
+        if (!v || !v.driveFileId || v.type !== 'image' || v.subType === 'psd' || v.subType === 'ai') return false;
+        if (!allowedFolderIds) return true;
+        return allowedFolderIds.has(v.driveFolderId || v.folderId);
+      });
+
+      for (const photo of photos) {
+        await Promise.all([
+          ensureDrivePreviewCached(userDb, photo.driveFileId, 400, photo),
+          ensureDrivePreviewCached(userDb, photo.driveFileId, 600, photo)
+        ]);
+      }
+    } catch (e) {}
+  });
+}
+
 app.get('/api/stream/preview', async (req, res) => {
   const fileId = req.query.drive ? String(req.query.drive).trim() : '';
   if (!fileId) return res.status(400).send('ID do arquivo ausente');
@@ -4119,77 +4337,23 @@ app.get('/api/stream/preview', async (req, res) => {
   }
 
   const requestedSize = parseInt(req.query.size, 10);
-  const sizeBucket = [400, 600, 1024, 1600, 2048].find(b => b >= requestedSize) || (requestedSize > 2048 ? 2048 : 600);
-
-  // 1. Verifica cache em disco
+  const sizeBucket = [320, 400, 600, 1024, 1600, 2048].find(b => b >= requestedSize) || (requestedSize > 2048 ? 2048 : 600);
   const cacheBase = path.join(PREVIEW_CACHE_DIR, `${fileId}_s${sizeBucket}`);
-  const cacheJpg = `${cacheBase}.jpg`;
-  const cachePng = `${cacheBase}.png`;
 
-  if (fs.existsSync(cacheJpg) && fs.statSync(cacheJpg).size > 0) {
-    res.setHeader('Content-Type', 'image/jpeg');
+  // 1. Verifica cache em disco imediatamente
+  const cached = getCachedPreviewPath(fileId, sizeBucket);
+  if (cached) {
+    res.setHeader('Content-Type', cached.contentType);
     res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
-    return fs.createReadStream(cacheJpg).pipe(res);
-  }
-  if (fs.existsSync(cachePng) && fs.statSync(cachePng).size > 0) {
-    res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
-    return fs.createReadStream(cachePng).pipe(res);
+    return fs.createReadStream(cached.path).pipe(res);
   }
 
   try {
-    const token = await google.getDriveAccessToken(() => userDb);
-    // Busca metadados do Drive (thumbnailLink)
-    const metaUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?supportsAllDrives=true&fields=id,name,mimeType,hasThumbnail,thumbnailLink`;
-    const meta = await new Promise((resolve, reject) => {
-      https.get(metaUrl, { headers: { Authorization: `Bearer ${token}` } }, (mres) => {
-        let b = '';
-        mres.on('data', c => b += c);
-        mres.on('end', () => {
-          try { resolve(JSON.parse(b)); } catch (e) { reject(e); }
-        });
-      }).on('error', reject);
-    });
-
-    if (meta && meta.hasThumbnail && meta.thumbnailLink) {
-      // Ajusta tamanho da miniatura do Google Drive (ex: =s220 para =s1600 ou =s600)
-      const thumbUrl = meta.thumbnailLink.replace(/=s\d+$/, `=s${sizeBucket}`);
-      return https.get(thumbUrl, { headers: { Authorization: `Bearer ${token}` } }, (tres) => {
-        if (tres.statusCode === 200) {
-          const ctype = tres.headers['content-type'] || 'image/jpeg';
-          const ext = ctype.includes('png') ? '.png' : '.jpg';
-          const targetCachePath = `${cacheBase}${ext}`;
-          const tempPath = `${targetCachePath}.tmp.${Date.now()}`;
-          const writeStream = fs.createWriteStream(tempPath);
-
-          res.setHeader('Content-Type', ctype);
-          res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
-
-          tres.on('data', chunk => {
-            writeStream.write(chunk);
-            res.write(chunk);
-          });
-          tres.on('end', () => {
-            writeStream.end(() => {
-              fs.rename(tempPath, targetCachePath, () => {});
-            });
-            res.end();
-          });
-          tres.on('error', (err) => {
-            writeStream.destroy();
-            try { fs.unlinkSync(tempPath); } catch (e) {}
-            if (!res.headersSent) res.status(502).end();
-            else res.destroy();
-          });
-          return;
-        }
-
-        // Fallback: se tamanho customizado não retornou 200, serve via streamFile
-        return driveApi.streamFile(req, res, userDb, fileId, { download: false, fileName: (video && video.fileName) || 'preview.jpg' });
-      }).on('error', (err) => {
-        console.error('Erro ao buscar thumbnail do Drive:', err.message);
-        return driveApi.streamFile(req, res, userDb, fileId, { download: false, fileName: (video && video.fileName) || 'preview.jpg' });
-      });
+    const generated = await ensureDrivePreviewCached(userDb, fileId, sizeBucket, video);
+    if (generated && fs.existsSync(generated.path)) {
+      res.setHeader('Content-Type', generated.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      return fs.createReadStream(generated.path).pipe(res);
     }
 
     // Fallback: se sips estiver disponível no macOS e o arquivo for PSD ou PDF

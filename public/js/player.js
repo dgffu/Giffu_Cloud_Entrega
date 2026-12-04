@@ -1680,14 +1680,18 @@ class CustomVideoPlayer {
     if (!this.video) return null;
     try {
       const v = this.video;
-      const w = v.videoWidth || v.clientWidth || 1280;
-      const h = v.videoHeight || v.clientHeight || 720;
+      const rawW = v.videoWidth || v.clientWidth || 1280;
+      const rawH = v.videoHeight || v.clientHeight || 720;
+      const maxDim = 1920;
+      const scale = Math.min(1, maxDim / Math.max(rawW, rawH));
+      const w = Math.max(1, Math.round(rawW * scale));
+      const h = Math.max(1, Math.round(rawH * scale));
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(v, 0, 0, w, h);
-      return canvas.toDataURL('image/jpeg', 0.92);
+      return canvas.toDataURL('image/jpeg', 0.88);
     } catch (err) {
       console.error('Erro ao capturar frame do vídeo:', err);
       return null;

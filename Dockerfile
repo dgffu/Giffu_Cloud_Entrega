@@ -17,7 +17,7 @@ RUN npm ci --only=production
 COPY . .
 
 # Cria diretórios de dados padrão
-RUN mkdir -p /app/data/users /app/data/alpha_cache /app/data/preview_cache /app/config
+RUN mkdir -p /app/data/users /app/data/covers /app/data/alpha_cache /app/data/preview_cache /app/config
 
 # Define variáveis de ambiente padrão para container
 ENV PORT=3000

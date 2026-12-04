@@ -281,8 +281,8 @@ const API = {
       body: JSON.stringify({ imageBase64 })
     });
     if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Erro ao definir capa do vídeo');
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `Erro ao definir capa do vídeo (HTTP ${res.status})`);
     }
     return await res.json();
   },

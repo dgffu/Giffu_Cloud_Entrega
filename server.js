@@ -1120,18 +1120,25 @@ app.post('/api/projects/:id/videos/:videoId/cover', requireAuthor, async (req, r
   }
 
   try {
-    const matches = imageBase64.match(/^data:image\/(jpeg|jpg|png|webp);base64,(.+)$/);
+    const matches = imageBase64.match(/^data:image\/(jpeg|jpg|png|webp);base64,([\s\S]+)$/i);
     if (!matches) {
       return res.status(400).json({ error: 'Formato de imagem inválido' });
     }
-    const ext = matches[1] === 'jpeg' ? 'jpg' : matches[1];
-    const buffer = Buffer.from(matches[2], 'base64');
-    const fileName = `cover_${video.id}_${Date.now()}.${ext}`;
+    const ext = matches[1].toLowerCase() === 'jpeg' ? 'jpg' : matches[1].toLowerCase();
+    const buffer = Buffer.from(matches[2].replace(/\s+/g, ''), 'base64');
+    if (!buffer || buffer.length === 0) {
+      return res.status(400).json({ error: 'Imagem inválida ou vazia' });
+    }
+
+    fs.mkdirSync(COVERS_DIR, { recursive: true });
+
+    const safeVidId = String(video.id || 'video').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const fileName = `cover_${safeVidId}_${Date.now()}.${ext}`;
     const filePath = path.join(COVERS_DIR, fileName);
 
     // Remove capa anterior se houver
     if (video.coverUrl && video.coverUrl.startsWith('/api/covers/')) {
-      const oldName = video.coverUrl.replace('/api/covers/', '');
+      const oldName = path.basename(video.coverUrl.replace('/api/covers/', ''));
       const oldPath = path.join(COVERS_DIR, oldName);
       if (fs.existsSync(oldPath)) {
         try { fs.unlinkSync(oldPath); } catch (e) {}
@@ -1151,7 +1158,8 @@ app.post('/api/projects/:id/videos/:videoId/cover', requireAuthor, async (req, r
     res.json({ success: true, coverUrl, video });
   } catch (err) {
     console.error('Erro ao salvar capa do vídeo:', err);
-    res.status(500).json({ error: 'Erro ao salvar capa do vídeo' });
+    const detail = err && err.code ? ` (${err.code})` : '';
+    res.status(500).json({ error: `Erro ao salvar capa do vídeo${detail}` });
   }
 });
 
@@ -1211,7 +1219,11 @@ app.get('/api/covers/:fileName', (req, res) => {
 function findCustomCoverFile(videoId, driveFileId) {
   try {
     const candidates = [];
-    if (videoId) candidates.push(`cover_${videoId}_`);
+    if (videoId) {
+      candidates.push(`cover_${videoId}_`);
+      const safeVidId = String(videoId).replace(/[^a-zA-Z0-9_-]/g, '_');
+      if (safeVidId !== String(videoId)) candidates.push(`cover_${safeVidId}_`);
+    }
     if (driveFileId) candidates.push(`cover_vid-${driveFileId}_`);
     const files = fs.readdirSync(COVERS_DIR);
     for (const c of candidates) {

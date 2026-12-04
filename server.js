@@ -1145,7 +1145,25 @@ app.post('/api/projects/:id/videos/:videoId/cover', requireAuthor, async (req, r
       }
     }
 
-    fs.writeFileSync(filePath, buffer);
+    try {
+      fs.writeFileSync(filePath, buffer);
+    } catch (writeErr) {
+      if (writeErr && writeErr.code === 'ENOSPC') {
+        freeDiskSpaceFromCaches(false);
+        try {
+          fs.writeFileSync(filePath, buffer);
+        } catch (retryErr) {
+          if (retryErr && retryErr.code === 'ENOSPC') {
+            freeDiskSpaceFromCaches(true);
+            fs.writeFileSync(filePath, buffer);
+          } else {
+            throw retryErr;
+          }
+        }
+      } else {
+        throw writeErr;
+      }
+    }
     const coverUrl = `/api/covers/${fileName}`;
     video.customThumbnailUrl = coverUrl;
     video.coverUrl = coverUrl;
@@ -3067,9 +3085,42 @@ function safeMoveFile(src, dest) {
   }
 }
 
+// Limpeza de arquivos .tmp órfãos em diretórios de cache
+function cleanTempFilesInDir(dirPath) {
+  try {
+    if (!fs.existsSync(dirPath)) return;
+    for (const name of fs.readdirSync(dirPath)) {
+      if (name.includes('.tmp.') || name.endsWith('.tmp')) {
+        try { fs.unlinkSync(path.join(dirPath, name)); } catch (e) {}
+      }
+    }
+  } catch (e) {}
+}
+
+// Libera espaço em disco removendo apenas caches regeneráveis (nunca remove capas ou bancos de usuários)
+function freeDiskSpaceFromCaches(aggressive = false) {
+  cleanTempFilesInDir(PREVIEW_CACHE_DIR);
+  cleanTempFilesInDir(WEB_VIDEO_CACHE_DIR);
+  cleanTempFilesInDir(ALPHA_CACHE_DIR);
+  cleanTempFilesInDir(COVERS_DIR);
+  if (aggressive) {
+    pruneCacheDir(WEB_VIDEO_CACHE_DIR, 0);
+    pruneCacheDir(ALPHA_CACHE_DIR, 0);
+    pruneCacheDir(PREVIEW_CACHE_DIR, 10 * 1024 * 1024);
+  } else {
+    pruneCacheDir(WEB_VIDEO_CACHE_DIR, 80 * 1024 * 1024);
+    pruneCacheDir(ALPHA_CACHE_DIR, 20 * 1024 * 1024);
+    pruneCacheDir(PREVIEW_CACHE_DIR, 35 * 1024 * 1024);
+  }
+}
+
 // Poda inicial preventiva do cache na inicialização
-pruneCacheDir(WEB_VIDEO_CACHE_DIR, 350 * 1024 * 1024);
-pruneCacheDir(ALPHA_CACHE_DIR, 100 * 1024 * 1024);
+cleanTempFilesInDir(PREVIEW_CACHE_DIR);
+cleanTempFilesInDir(WEB_VIDEO_CACHE_DIR);
+cleanTempFilesInDir(ALPHA_CACHE_DIR);
+pruneCacheDir(WEB_VIDEO_CACHE_DIR, 220 * 1024 * 1024);
+pruneCacheDir(ALPHA_CACHE_DIR, 60 * 1024 * 1024);
+pruneCacheDir(PREVIEW_CACHE_DIR, 80 * 1024 * 1024);
 
 const convertingAlphaJobs = new Map();
 const convertingWebJobs = new Map();
@@ -4220,8 +4271,12 @@ function downloadDriveThumbToCache(thumbUrl, token, cacheBase, redirectsLeft = 2
         try { fs.unlinkSync(tempPath); } catch (e) {}
         resolve(null);
       });
-      writeStream.on('error', () => {
+      writeStream.on('error', (wErr) => {
         try { fs.unlinkSync(tempPath); } catch (e) {}
+        if (wErr && wErr.code === 'ENOSPC') {
+          pruneCacheDir(PREVIEW_CACHE_DIR, 40 * 1024 * 1024);
+          pruneCacheDir(WEB_VIDEO_CACHE_DIR, 150 * 1024 * 1024);
+        }
         resolve(null);
       });
       tres.on('error', () => {

@@ -11796,14 +11796,7 @@ class EntregaApp {
         const isMobileDevice = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent));
         let preselectedDirHandle = null;
 
-        if (!isMobileDevice) {
-          if (typeof window.showDirectoryPicker !== 'function') {
-            window.showAppAlert(
-              'Seu navegador atual não permite selecionar uma pasta local diretamente pelo app.\n\nUse Google Chrome, Microsoft Edge, Brave ou Opera para salvar arquivos soltos direto na pasta escolhida, ou utilize a opção "Arquivo .ZIP Compactado".',
-              'Seleção de Pasta Indisponível'
-            );
-            return;
-          }
+        if (!isMobileDevice && typeof window.showDirectoryPicker === 'function') {
           try {
             // Chamado imediatamente no tick do clique para garantir 100% de compatibilidade com a política de gesto do usuário
             preselectedDirHandle = await window.showDirectoryPicker({
@@ -11815,11 +11808,8 @@ class EntregaApp {
             if (pickerErr && pickerErr.name === 'AbortError') {
               return;
             }
-            window.showAppAlert(
-              'Não foi possível abrir o seletor de pastas do computador. Verifique as permissões do navegador ou utilize a opção .ZIP.',
-              'Aviso'
-            );
-            return;
+            console.warn('Seletor de pasta indisponível neste navegador, prosseguindo com download sequencial na pasta padrão:', pickerErr);
+            preselectedDirHandle = null;
           }
 
           // Confirma permissão de escrita na pasta selecionada antes de iniciar o download
@@ -11922,24 +11912,9 @@ class EntregaApp {
       }
     }
 
-    // Desktop (PC/Mac): usa a pasta local já selecionada e confirmada pelo usuário no app (SEM disparar downloads individuais pelo navegador)
-    let rootDirHandle = preselectedDirHandle;
-    if (!isMobile && !rootDirHandle) {
-      if (typeof window.showDirectoryPicker === 'function') {
-        try {
-          rootDirHandle = await window.showDirectoryPicker({
-            id: 'giffu_entrega_direct_download',
-            mode: 'readwrite',
-            startIn: 'downloads'
-          });
-        } catch (pickerErr) {
-          if (pickerErr && pickerErr.name === 'AbortError') return;
-          return;
-        }
-      } else {
-        return;
-      }
-    }
+    // Desktop (PC/Mac): usa a pasta local selecionada pelo usuário quando suportado pelo navegador (Chrome/Edge/Opera);
+    // em navegadores sem showDirectoryPicker (Safari/Firefox), executa o mesmo fluxo sequencial elegante salvando na pasta Downloads do navegador.
+    let rootDirHandle = preselectedDirHandle || null;
 
     // Prepara a lista sequencial de arquivos com nomes únicos por pasta
     const usedNamesPerFolder = new Map();
@@ -11999,8 +11974,8 @@ class EntregaApp {
     if (cancelBtn) cancelBtn.style.display = 'inline-flex';
     if (destLabelEl) {
       destLabelEl.textContent = rootDirHandle
-        ? `Salvando em: ${rootDirHandle.name}/`
-        : 'Baixando arquivos em sequência...';
+        ? `Salvando direto em: ${rootDirHandle.name}/`
+        : 'Salvando em sequência na pasta Downloads (Safari/Firefox)';
     }
 
     // Renderiza as linhas iniciais da fila

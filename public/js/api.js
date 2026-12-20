@@ -9,10 +9,10 @@ const API = {
     const reserved = new Set(['author', 'api', 'assets', 'css', 'js', 'privacidade', 'privacy', 'termos', 'terms']);
 
     if (parts[0] === 'entrega' && parts[1]) {
-      if (/^[a-z0-9]{6,12}$/i.test(parts[1])) {
-        code = parts[1].toLowerCase();
-      } else {
+      if (parts[2]) {
         slug = parts[1];
+      } else {
+        code = parts[1];
       }
     } else if (/^\d{4}$/.test(parts[0]) && parts[1]) {
       slug = parts[1];
@@ -241,11 +241,14 @@ const API = {
     return await res.json();
   },
 
-  async setFolderComments(projectId, folderId, allowComments, name = null, hideBrandName = undefined, allowShare = undefined, color = undefined, password = undefined, photoMosaic = undefined) {
+  async setFolderComments(projectId, folderId, allowComments, name = null, hideBrandName = undefined, allowShare = undefined, color = undefined, password = undefined, photoMosaic = undefined, extraCustomization = null) {
     const body = { allowComments, name, hideBrandName, allowShare };
     if (color !== undefined) body.color = color;
     if (password !== undefined) body.password = password;
     if (photoMosaic !== undefined) body.photoMosaic = photoMosaic;
+    if (extraCustomization && typeof extraCustomization === 'object') {
+      Object.assign(body, extraCustomization);
+    }
     const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/folders/${encodeURIComponent(folderId)}/comments`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -256,6 +259,41 @@ const API = {
       throw new Error(err.error || 'Erro ao atualizar configurações da pasta');
     }
     return await res.json();
+  },
+
+  async reorderProjectItems(projectId, { videoIds = null, folderIds = null } = {}) {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/reorder`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ videoIds, folderIds })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Erro ao salvar ordem dos itens');
+    }
+    return await res.json();
+  },
+
+  async downloadPreflight(projectId, itemIds = [], password = '') {
+    const headers = { 'Content-Type': 'application/json' };
+    if (password) headers['x-project-password'] = password;
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/download-preflight`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ itemIds })
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  },
+
+  async getSystemDiskSpace() {
+    try {
+      const res = await fetch('/api/system/disk-space');
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (e) {
+      return null;
+    }
   },
 
   async setVideoComments(projectId, videoId, allowComments, title = null, hideBrandName = undefined, allowShare = undefined, color = undefined, password = undefined) {

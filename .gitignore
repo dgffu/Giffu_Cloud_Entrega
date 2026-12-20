@@ -12,6 +12,7 @@ data/*.json
 data/alpha_cache/
 data/preview_cache/
 data/covers/
+data/logos/
 data/web_cache/
 .giffu-entrega/
 .remote-code-express/

@@ -322,10 +322,87 @@ function getRequiredCodeLength(type, depth = 0) {
   return 6;
 }
 
+function sanitizeCustomUrl(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let str = raw.trim();
+  // Se o usuário colou URL completa (ex: https://giffu.com.br/meu-link), extrai apenas o segmento final
+  try {
+    if (/^https?:\/\//i.test(str)) {
+      const u = new URL(str);
+      const segs = u.pathname.split('/').filter(Boolean);
+      str = decodeURIComponent(segs[segs.length - 1] || '');
+    } else if (str.includes('/')) {
+      const segs = str.split('/').filter(Boolean);
+      str = decodeURIComponent(segs[segs.length - 1] || '');
+    }
+  } catch (e) {}
+
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 80);
+}
+
+function isCustomUrlAvailable(customUrl, excludeId = null) {
+  const clean = sanitizeCustomUrl(customUrl);
+  if (!clean) return { available: true, sanitized: '' };
+  if (clean.length < 2) {
+    return { available: false, sanitized: clean, reason: 'A URL personalizada deve ter pelo menos 2 caracteres.' };
+  }
+  if (RESERVED_WORDS.has(clean)) {
+    return { available: false, sanitized: clean, reason: 'Esta URL personalizada é reservada pelo sistema.' };
+  }
+
+  ensureDirectories();
+  try {
+    const files = fs.readdirSync(USERS_DIR).filter(f => f.endsWith('.json'));
+    for (const f of files) {
+      const fullPath = path.join(USERS_DIR, f);
+      try {
+        const db = readJsonFileSecure(fullPath);
+        if (!db) continue;
+        for (const p of db.projects || []) {
+          if (p.id !== excludeId) {
+            if ((p.customUrl && p.customUrl.toLowerCase() === clean) || (p.shortCode && p.shortCode.toLowerCase() === clean)) {
+              return { available: false, sanitized: clean, reason: 'Esta URL personalizada já está em uso em outro diretório.' };
+            }
+          }
+          for (const fol of p.folders || []) {
+            if (fol.id !== excludeId) {
+              if ((fol.customUrl && fol.customUrl.toLowerCase() === clean) || (fol.shortCode && fol.shortCode.toLowerCase() === clean)) {
+                return { available: false, sanitized: clean, reason: 'Esta URL personalizada já está em uso em outra pasta.' };
+              }
+            }
+          }
+          for (const vid of p.videos || []) {
+            if (vid.id !== excludeId && vid.shortCode && vid.shortCode.toLowerCase() === clean) {
+              return { available: false, sanitized: clean, reason: 'Esta URL colide com o código de um arquivo.' };
+            }
+          }
+        }
+      } catch (err) {}
+    }
+  } catch (e) {}
+
+  return { available: true, sanitized: clean };
+}
+
 // Garante códigos curtos aleatórios para todos os projetos, pastas e arquivos de um usuário
 function ensureShortCodesForUserDb(userId, userDb, shortlinksMap) {
   if (!userDb || !Array.isArray(userDb.projects)) return false;
   let modified = false;
+
+  // Remove entradas antigas de customUrl deste usuário para evitar links órfãos após edição/remoção
+  for (const [key, val] of Object.entries(shortlinksMap)) {
+    if (val && val.userId === userId && val.isCustomUrl) {
+      delete shortlinksMap[key];
+    }
+  }
+
   const existingCodes = new Set(Object.keys(shortlinksMap));
 
   userDb.projects.forEach(p => {
@@ -343,6 +420,21 @@ function ensureShortCodesForUserDb(userId, userDb, shortlinksMap) {
       projectId: p.id,
       slug: p.slug || ''
     };
+    if (p.customUrl) {
+      const cleanCustom = sanitizeCustomUrl(p.customUrl);
+      if (cleanCustom && !RESERVED_WORDS.has(cleanCustom)) {
+        p.customUrl = cleanCustom;
+        existingCodes.add(cleanCustom);
+        shortlinksMap[cleanCustom] = {
+          code: cleanCustom,
+          isCustomUrl: true,
+          type: 'project',
+          userId,
+          projectId: p.id,
+          slug: p.slug || ''
+        };
+      }
+    }
 
     // 2. Subpastas (7 a 9 caracteres dependendo da profundidade)
     const folders = p.folders || [];
@@ -363,6 +455,22 @@ function ensureShortCodesForUserDb(userId, userDb, shortlinksMap) {
         slug: p.slug || '',
         folderId: f.id
       };
+      if (f.customUrl) {
+        const cleanFolderCustom = sanitizeCustomUrl(f.customUrl);
+        if (cleanFolderCustom && !RESERVED_WORDS.has(cleanFolderCustom)) {
+          f.customUrl = cleanFolderCustom;
+          existingCodes.add(cleanFolderCustom);
+          shortlinksMap[cleanFolderCustom] = {
+            code: cleanFolderCustom,
+            isCustomUrl: true,
+            type: 'folder',
+            userId,
+            projectId: p.id,
+            slug: p.slug || '',
+            folderId: f.id
+          };
+        }
+      }
     });
 
     // 3. Arquivos / Mídias isoladas (10 caracteres)
@@ -481,11 +589,11 @@ function resolveShortLink(code) {
         const userId = (parsedDb.user && parsedDb.user.id) || f.replace('.json', '');
 
         for (const p of parsedDb.projects || []) {
-          if (p.id === raw || (p.slug && p.slug.toLowerCase() === clean) || (p.shortCode && p.shortCode.toLowerCase() === clean)) {
+          if (p.id === raw || (p.customUrl && p.customUrl.toLowerCase() === clean) || (p.slug && p.slug.toLowerCase() === clean) || (p.shortCode && p.shortCode.toLowerCase() === clean)) {
             const userDb = getUserDb(userId);
             const project = (userDb.projects || []).find(pr => pr.id === p.id) || p;
             candidates.push({
-              code: project.shortCode || project.slug || project.id,
+              code: project.customUrl || project.shortCode || project.slug || project.id,
               type: 'project',
               userId,
               projectId: project.id,
@@ -496,12 +604,12 @@ function resolveShortLink(code) {
             });
           }
           for (const fol of p.folders || []) {
-            if (fol.id === raw || (fol.shortCode && fol.shortCode.toLowerCase() === clean)) {
+            if (fol.id === raw || (fol.customUrl && fol.customUrl.toLowerCase() === clean) || (fol.shortCode && fol.shortCode.toLowerCase() === clean)) {
               const userDb = getUserDb(userId);
               const project = (userDb.projects || []).find(pr => pr.id === p.id) || p;
               const matchedFolder = (project.folders || []).find(fl => fl.id === fol.id) || fol;
               return {
-                code: matchedFolder.shortCode || matchedFolder.id,
+                code: matchedFolder.customUrl || matchedFolder.shortCode || matchedFolder.id,
                 type: 'folder',
                 userId,
                 projectId: project.id,
@@ -1885,6 +1993,8 @@ module.exports = {
   resolveShortLink,
   syncAllShortLinks,
   generateRandomShortCode,
+  sanitizeCustomUrl,
+  isCustomUrlAvailable,
   isCommentsAllowed,
   isFolderCommentsAllowed,
   isShareAllowed,

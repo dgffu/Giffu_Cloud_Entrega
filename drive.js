@@ -126,8 +126,14 @@ function calculateAspectRatio(width, height) {
 
 function toVideo(file, classifyResolution) {
   const meta = file.videoMediaMetadata || {};
-  const width = Number(meta.width) || 0;
-  const height = Number(meta.height) || 0;
+  let width = Number(meta.width) || 0;
+  let height = Number(meta.height) || 0;
+  const rotation = Number(meta.rotation) || 0;
+  if (rotation === 90 || rotation === 270) {
+    const temp = width;
+    width = height;
+    height = temp;
+  }
   const hasDims = width > 0 && height > 0;
 
   const fileName = String(file.name || 'video.mp4');
@@ -141,6 +147,7 @@ function toVideo(file, classifyResolution) {
     else mimeType = 'video/mp4';
   }
   const isAlpha = ext !== 'mp4' && /4444|alpha|transp|transparent/i.test(fileName);
+  const hasThumbnail = Boolean(file.hasThumbnail);
 
   return {
     id: 'vid-' + file.id,
@@ -148,15 +155,20 @@ function toVideo(file, classifyResolution) {
     title: fileName.replace(/\.[^.]+$/, '') || fileName,
     aspectRatio: hasDims ? calculateAspectRatio(width, height) : '16:9',
     url: `/api/stream?drive=${file.id}`,
+    thumbnailUrl: hasThumbnail ? `/api/stream/preview?drive=${file.id}&size=600` : '',
     driveFileId: file.id,
     fileName,
     width: hasDims ? width : null,
     height: hasDims ? height : null,
+    dimensions: hasDims ? `${width}x${height}` : '',
     resolution: hasDims ? classifyResolution(width, height) : classifyResolution('FHD'),
     duration: formatDuration(meta.durationMillis),
     size: formatSize(file.size),
+    sizeBytes: Number(file.size) || 0,
     mimeType,
-    isAlpha
+    isAlpha,
+    hasThumbnail,
+    thumbnailLink: file.thumbnailLink || ''
   };
 }
 
@@ -349,6 +361,9 @@ function formatDriveItem(file, folderId, folderPath, classifyResolution) {
   else item = toArchiveOrFile(file);
   item.driveFolderId = folderId;
   item.folderPath = folderPath || '';
+  if (item.sizeBytes === undefined) {
+    item.sizeBytes = Number(file.size) || 0;
+  }
   return item;
 }
 

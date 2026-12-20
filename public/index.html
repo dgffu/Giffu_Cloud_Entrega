@@ -31,6 +31,7 @@
   <link rel="alternate icon" href="/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preload" href="/assets/fonts/MarlideDisplay-Variable.otf" as="font" type="font/otf" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
   <link rel="manifest" href="/manifest.json">
   <script>
@@ -275,6 +276,23 @@
               <input type="checkbox" id="newProjAllowShare" checked>
               <span style="font-size: 13px; font-weight: 500;">Permitir que cliente compartilhe o link</span>
             </label>
+
+            <!-- Mosaic Default Checkbox + Customizar Button -->
+            <div class="mosaic-checkbox-customize-row" id="rowNewProjPhotoMosaic">
+              <label class="form-checkbox-row" style="margin: 0; flex: 1;">
+                <input type="checkbox" id="newProjPhotoMosaic" checked>
+                <span style="font-size: 13px; font-weight: 500;">Exibir mosaico para o cliente</span>
+              </label>
+              <button type="button" class="btn-customize-trigger" id="btnCustomizeNewProj" title="Customizar visualização, título, logo, tema e URL">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+                  <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+                  <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+                  <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line>
+                </svg>
+                <span>Customizar</span>
+              </button>
+            </div>
           </div>
           <div class="modal-footer" style="justify-content: space-between;">
             <div id="addDirectoryLoading" style="display: none; align-items: center; gap: 8px;">
@@ -445,10 +463,21 @@
               <span style="font-size: 13px; font-weight: 500;">Permitir que cliente compartilhe o link</span>
             </label>
 
-            <label class="form-checkbox-row" id="rowEditProjPhotoMosaic" style="display: none;">
-              <input type="checkbox" id="editProjPhotoMosaic">
-              <span style="font-size: 13px; font-weight: 500;">Exibir mosaico de fotos para o cliente</span>
-            </label>
+            <div class="mosaic-checkbox-customize-row" id="rowEditProjPhotoMosaic">
+              <label class="form-checkbox-row" style="margin: 0; flex: 1;">
+                <input type="checkbox" id="editProjPhotoMosaic" checked>
+                <span style="font-size: 13px; font-weight: 500;">Exibir mosaico para o cliente</span>
+              </label>
+              <button type="button" class="btn-customize-trigger" id="btnCustomizeEditProj" title="Customizar visualização, título, logo, tema e URL">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+                  <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+                  <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+                  <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line>
+                </svg>
+                <span>Customizar</span>
+              </button>
+            </div>
           </div>
           <div class="modal-footer" style="justify-content: space-between;">
             <div style="display: flex; gap: 8px;">
@@ -595,14 +624,136 @@
               <span style="font-size: 13px; font-weight: 500;">Permitir que cliente compartilhe o link</span>
             </label>
 
-            <label class="form-checkbox-row" id="rowEditFolderPhotoMosaic" style="margin-top: 12px; display: none;">
-              <input type="checkbox" id="editFolderPhotoMosaic">
-              <span style="font-size: 13px; font-weight: 500;">Exibir mosaico de fotos para o cliente</span>
-            </label>
+            <div class="mosaic-checkbox-customize-row" id="rowEditFolderPhotoMosaic" style="margin-top: 12px;">
+              <label class="form-checkbox-row" style="margin: 0; flex: 1;">
+                <input type="checkbox" id="editFolderPhotoMosaic" checked>
+                <span style="font-size: 13px; font-weight: 500;">Exibir mosaico para o cliente</span>
+              </label>
+              <button type="button" class="btn-customize-trigger" id="btnCustomizeEditFolder" title="Customizar visualização, título, logo, tema e URL desta pasta">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+                  <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+                  <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+                  <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line>
+                </svg>
+                <span>Customizar</span>
+              </button>
+            </div>
           </div>
           <div class="modal-footer" style="justify-content: flex-end; gap: 8px;">
             <button type="button" class="btn-secondary btn-modal-cancel">Cancelar</button>
             <button type="submit" class="btn-primary" id="btnSaveEditFolder">Salvar Alterações</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- MODAL: Customizar Galeria / Pasta -->
+    <div class="modal-backdrop" id="modalCustomizeGallery" style="z-index: 10012;">
+      <div class="modal-card" style="max-width: 500px;">
+        <div class="modal-header">
+          <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+              <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+              <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line>
+            </svg>
+            <span id="titleCustomizeGalleryModal">Customizar</span>
+          </h3>
+          <button type="button" class="modal-close-btn" id="btnCloseCustomizeGallery">&times;</button>
+        </div>
+        <form id="formCustomizeGallery" novalidate>
+          <div class="modal-body" style="display: flex; flex-direction: column; gap: 16px;">
+            <!-- 1. Título Personalizado -->
+            <div class="form-group" style="margin: 0;">
+              <label class="form-label" for="inputCustomGalleryTitle">Título Personalizado</label>
+              <input type="text" id="inputCustomGalleryTitle" class="form-input" placeholder="Opcional (usa o nome da pasta se vazio)" autocomplete="off">
+            </div>
+
+            <!-- 2. Logo Personalizado (Opcional, PNG transparente, máx 1MB) -->
+            <div class="form-group" style="margin: 0;">
+              <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px;">
+                <label class="form-label" style="margin: 0;">Logo Personalizado <span style="font-weight: 400; color: var(--text-muted); font-size: 11.5px;">(Opcional)</span></label>
+                <span style="font-size: 11px; color: var(--text-muted);">PNG transparente • Máx. 1 MB</span>
+              </div>
+              <div class="custom-logo-upload-box" id="customLogoUploadBox">
+                <div class="custom-logo-preview-wrap" id="customLogoPreviewWrap" style="display: none;">
+                  <div class="custom-logo-checkerboard">
+                    <img id="customLogoPreviewImg" src="" alt="Logo Personalizado" />
+                  </div>
+                  <div class="custom-logo-meta">
+                    <span id="customLogoFileName" class="custom-logo-filename">logo.png</span>
+                    <span id="customLogoFileInfo" class="custom-logo-fileinfo">PNG com fundo transparente</span>
+                  </div>
+                  <button type="button" class="btn-secondary btn-sm" id="btnRemoveCustomLogo" title="Remover logo personalizado">Remover</button>
+                </div>
+                <div class="custom-logo-empty-wrap" id="customLogoEmptyWrap">
+                  <button type="button" class="btn-secondary btn-sm" id="btnSelectCustomLogo">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                    <span>Enviar Arquivo PNG</span>
+                  </button>
+                  <span style="font-size: 11.5px; color: var(--text-secondary);">Fundo transparente obrigatório (até 1 MB)</span>
+                </div>
+                <input type="file" id="inputCustomGalleryLogo" accept="image/png,.png" style="display: none;">
+              </div>
+              <div id="customLogoErrorMsg" style="display: none; font-size: 12px; color: #ef4444; margin-top: 6px; line-height: 1.4;"></div>
+            </div>
+
+            <!-- 3. Tema [Escuro (cinza escuro) | Claro (cinza claro)] -->
+            <div class="form-group" style="margin: 0;">
+              <label class="form-label" style="margin-bottom: 8px;">Tema da Página do Cliente</label>
+              <div class="custom-theme-selector-grid">
+                <label class="custom-theme-option" id="optCustomThemeDark">
+                  <input type="radio" name="customGalleryTheme" value="dark" id="radioCustomThemeDark" checked>
+                  <span class="custom-theme-swatch swatch-dark-gray"></span>
+                  <div class="custom-theme-text">
+                    <span class="custom-theme-name">Escuro</span>
+                    <span class="custom-theme-sub">Cinza escuro</span>
+                  </div>
+                </label>
+                <label class="custom-theme-option" id="optCustomThemeLight">
+                  <input type="radio" name="customGalleryTheme" value="light" id="radioCustomThemeLight">
+                  <span class="custom-theme-swatch swatch-light-gray"></span>
+                  <div class="custom-theme-text">
+                    <span class="custom-theme-name">Claro</span>
+                    <span class="custom-theme-sub">Cinza claro</span>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <!-- 4. Sub-opção condicional do Mosaico: Permitir usuário escolher visualização -->
+            <div id="rowCustomAllowViewSwitch" class="custom-checkbox-group">
+              <label class="form-checkbox-row" style="margin: 0;">
+                <input type="checkbox" id="checkCustomAllowViewSwitch">
+                <span style="font-size: 13px; font-weight: 500;">Permitir usuário escolher visualização</span>
+              </label>
+              <p class="custom-checkbox-hint">Permite ao cliente alternar entre Mosaico, Galeria e Colunas.</p>
+            </div>
+
+            <!-- 5. Exibir cabeçalho da página -->
+            <div class="custom-checkbox-group">
+              <label class="form-checkbox-row" style="margin: 0;">
+                <input type="checkbox" id="checkCustomShowPageHeader" checked>
+                <span style="font-size: 13px; font-weight: 500;">Exibir cabeçalho da página</span>
+              </label>
+              <p class="custom-checkbox-hint">Quando desativada, oculta os botões da barra superior, o logo Cloud e o nome.</p>
+            </div>
+
+            <!-- 6. URL Personalizada -->
+            <div class="form-group" style="margin: 0;">
+              <label class="form-label" for="inputCustomGalleryUrl">URL Personalizada</label>
+              <div class="custom-url-input-group">
+                <span class="custom-url-prefix" id="customUrlDomainPrefix">giffu.com.br/</span>
+                <input type="text" id="inputCustomGalleryUrl" class="form-input font-mono" placeholder="minha-galeria" autocomplete="off">
+              </div>
+              <span class="custom-checkbox-hint" style="margin-top: 4px; display: block;">Opcional. Use letras, números ou hífens (ex: casamento-ana-joao).</span>
+            </div>
+          </div>
+          <div class="modal-footer" style="justify-content: flex-end; gap: 10px;">
+            <button type="button" class="btn-secondary" id="btnCancelCustomizeGallery">Cancelar</button>
+            <button type="submit" class="btn-primary" id="btnApplyCustomizeGallery">Aplicar</button>
           </div>
         </form>
       </div>
@@ -726,7 +877,11 @@
             <!-- Preenchido dinamicamente -->
           </div>
 
-          <div class="batch-download-options">
+          <div class="batch-disk-space-banner" id="batchDiskSpaceBanner" style="display: none;">
+            <!-- Verificação de espaço em disco -->
+          </div>
+
+          <div class="batch-download-options" id="batchDownloadOptionsBox">
             <!-- Opção 1: .ZIP -->
             <div class="batch-option-card" id="btnOptionDownloadZip">
               <div class="batch-option-icon zip-icon">
@@ -756,7 +911,7 @@
                 <div class="batch-option-title-row">
                   <h4 class="batch-option-title">Arquivos Soltos</h4>
                 </div>
-                <p class="batch-option-desc"><strong>iPhone e Android:</strong> Baixa direto no Fotos/Galeria.<br><strong>PC/Mac:</strong> Baixa cada arquivo individualmente.</p>
+                <p class="batch-option-desc"><strong>PC/Mac:</strong> Escolha a pasta no computador para salvar direto online.<br><strong>iPhone e Android:</strong> Salva direto no Fotos/Galeria.</p>
               </div>
               <div class="batch-option-arrow">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/></svg>
@@ -764,17 +919,40 @@
             </div>
           </div>
 
-          <!-- Progress / Status Area -->
+          <!-- Progress / Status Area (Legado / .ZIP) -->
           <div class="batch-download-progress" id="batchDownloadProgress" style="display: none; margin-top: 16px;">
             <div class="progress-bar-container">
               <div class="progress-bar-fill" id="batchProgressFill" style="width: 0%;"></div>
             </div>
             <p class="progress-status-text" id="batchProgressStatus">Iniciando...</p>
           </div>
+
+          <!-- Painel Elegante de Download Direto Sequencial (Arquivos Soltos) -->
+          <div class="seq-download-panel" id="seqDownloadPanel" style="display: none;">
+            <div class="seq-download-overall-header">
+              <div class="seq-download-overall-titles">
+                <span class="seq-download-dest-label" id="seqDownloadDestLabel">Salvando na pasta selecionada...</span>
+                <span class="seq-download-overall-counts" id="seqDownloadOverallCounts">0 de 0 concluídos</span>
+              </div>
+              <div class="seq-download-overall-Right">
+                <span class="seq-download-live-speed" id="seqDownloadLiveSpeed">0 KB/s</span>
+                <span class="seq-download-overall-pct" id="seqDownloadOverallPct">0%</span>
+              </div>
+            </div>
+            <div class="seq-overall-bar-track">
+              <div class="seq-overall-bar-fill" id="seqDownloadOverallFill" style="width: 0%;"></div>
+            </div>
+            <div class="seq-download-bytes-summary" id="seqDownloadBytesSummary">0 MB / 0 MB</div>
+
+            <div class="seq-download-file-list" id="seqDownloadFileList">
+              <!-- Lista de arquivos: concluídos, baixando (com % e velocidade) e na fila -->
+            </div>
+          </div>
         </div>
 
-        <div class="modal-footer">
-          <button type="button" class="btn-secondary btn-modal-cancel">Fechar</button>
+        <div class="modal-footer" style="justify-content: space-between;">
+          <button type="button" class="btn-danger-outline" id="btnCancelSequentialDownload" style="display: none;">Cancelar Download</button>
+          <button type="button" class="btn-secondary btn-modal-cancel" id="btnCloseBatchDownloadModal" style="margin-left: auto;">Fechar</button>
         </div>
       </div>
     </div>

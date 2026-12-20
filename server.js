@@ -206,74 +206,71 @@ function applyMirror(target, draft) {
   if (draft.fileType !== undefined) target.fileType = draft.fileType;
   if (draft.fileExt !== undefined) target.fileExt = draft.fileExt;
 
-  // Preserva shortCodes, allowComments, allowShare, hideBrandName, password e color existentes de pastas e arquivos/vídeos
-  const oldFolderCodes = new Map((target.folders || []).map(f => [f.id, f.shortCode]));
-  const oldFolderComments = new Map((target.folders || []).map(f => [f.id, f.allowComments]));
-  const oldFolderShare = new Map((target.folders || []).map(f => [f.id, f.allowShare]));
-  const oldFolderBrand = new Map((target.folders || []).map(f => [f.id, f.hideBrandName]));
-  const oldFolderPassword = new Map((target.folders || []).map(f => [f.id, f.password]));
-  const oldFolderColor = new Map((target.folders || []).map(f => [f.id, f.color]));
-  const oldFolderMosaic = new Map((target.folders || []).map(f => [f.id, f.photoMosaic]));
+  // Preserva shortCodes, allowComments, allowShare, hideBrandName, password, color, customizações e ordem existentes de pastas e arquivos/vídeos
+  const oldFoldersMap = new Map((target.folders || []).map((f, idx) => [f.id, { ...f, _prevIdx: idx }]));
   (draft.folders || []).forEach(f => {
-    if (!f.shortCode && oldFolderCodes.has(f.id)) {
-      f.shortCode = oldFolderCodes.get(f.id);
-    }
-    if (f.allowComments === undefined && oldFolderComments.has(f.id)) {
-      f.allowComments = oldFolderComments.get(f.id);
-    }
-    if (f.allowShare === undefined && oldFolderShare.has(f.id)) {
-      f.allowShare = oldFolderShare.get(f.id);
-    }
-    if (f.hideBrandName === undefined && oldFolderBrand.has(f.id)) {
-      f.hideBrandName = oldFolderBrand.get(f.id);
-    }
-    if (f.password === undefined && oldFolderPassword.has(f.id) && oldFolderPassword.get(f.id)) {
-      f.password = oldFolderPassword.get(f.id);
-    }
-    if (f.color === undefined && oldFolderColor.has(f.id) && oldFolderColor.get(f.id)) {
-      f.color = oldFolderColor.get(f.id);
-    }
-    if (f.photoMosaic === undefined && oldFolderMosaic.has(f.id) && oldFolderMosaic.get(f.id) !== undefined) {
-      f.photoMosaic = oldFolderMosaic.get(f.id);
-    }
+    const prev = oldFoldersMap.get(f.id);
+    if (!prev) return;
+    if (!f.shortCode && prev.shortCode) f.shortCode = prev.shortCode;
+    if (f.allowComments === undefined && prev.allowComments !== undefined) f.allowComments = prev.allowComments;
+    if (f.allowShare === undefined && prev.allowShare !== undefined) f.allowShare = prev.allowShare;
+    if (f.hideBrandName === undefined && prev.hideBrandName !== undefined) f.hideBrandName = prev.hideBrandName;
+    if (f.password === undefined && prev.password) f.password = prev.password;
+    if (f.color === undefined && prev.color) f.color = prev.color;
+    if (f.photoMosaic === undefined && prev.photoMosaic !== undefined) f.photoMosaic = prev.photoMosaic;
+    ['customTitle', 'customLogoUrl', 'customTheme', 'allowClientViewSwitch', 'showPageHeader', 'customUrl', 'sortOrder'].forEach(k => {
+      if (f[k] === undefined && prev[k] !== undefined) f[k] = prev[k];
+    });
+    f._prevOrder = (typeof prev.sortOrder === 'number') ? prev.sortOrder : prev._prevIdx;
   });
 
-  const oldVideoCodes = new Map((target.videos || []).map(v => [v.driveFileId || v.id, v.shortCode]));
-  const oldVideoComments = new Map((target.videos || []).map(v => [v.driveFileId || v.id, v.allowComments]));
-  const oldVideoShare = new Map((target.videos || []).map(v => [v.driveFileId || v.id, v.allowShare]));
-  const oldVideoBrand = new Map((target.videos || []).map(v => [v.driveFileId || v.id, v.hideBrandName]));
-  const oldVideoPassword = new Map((target.videos || []).map(v => [v.driveFileId || v.id, v.password]));
-  const oldVideoColor = new Map((target.videos || []).map(v => [v.driveFileId || v.id, v.color]));
-  const oldCustomCovers = new Map((target.videos || []).map(v => [v.driveFileId || v.id, { customThumbnailUrl: v.customThumbnailUrl, coverUrl: v.coverUrl }]));
+  if ((target.folders || []).some(f => typeof f.sortOrder === 'number')) {
+    (draft.folders || []).sort((a, b) => {
+      const oa = (typeof a._prevOrder === 'number') ? a._prevOrder : 999999;
+      const ob = (typeof b._prevOrder === 'number') ? b._prevOrder : 999999;
+      return oa - ob;
+    });
+  }
+  (draft.folders || []).forEach(f => { delete f._prevOrder; });
+
+  const oldVideosMap = new Map((target.videos || []).map((v, idx) => [v.driveFileId || v.id, { ...v, _prevIdx: idx }]));
   (draft.videos || []).forEach(v => {
     const key = v.driveFileId || v.id;
-    if (!v.shortCode && oldVideoCodes.has(key)) {
-      v.shortCode = oldVideoCodes.get(key);
+    const prev = oldVideosMap.get(key);
+    if (!prev) return;
+    if (!v.shortCode && prev.shortCode) v.shortCode = prev.shortCode;
+    if (v.allowComments === undefined && prev.allowComments !== undefined) v.allowComments = prev.allowComments;
+    if (v.allowShare === undefined && prev.allowShare !== undefined) v.allowShare = prev.allowShare;
+    if (v.hideBrandName === undefined && prev.hideBrandName !== undefined) v.hideBrandName = prev.hideBrandName;
+    if (v.password === undefined && prev.password) v.password = prev.password;
+    if (v.color === undefined && prev.color) v.color = prev.color;
+    if (prev.customThumbnailUrl) {
+      v.customThumbnailUrl = prev.customThumbnailUrl;
+      v.coverUrl = prev.coverUrl || prev.customThumbnailUrl;
+      v.thumbnailUrl = prev.customThumbnailUrl;
     }
-    if (v.allowComments === undefined && oldVideoComments.has(key)) {
-      v.allowComments = oldVideoComments.get(key);
+    if ((!v.width || !v.height) && prev.width && prev.height) {
+      v.width = prev.width;
+      v.height = prev.height;
+      if (!v.dimensions && prev.dimensions) v.dimensions = prev.dimensions;
     }
-    if (v.allowShare === undefined && oldVideoShare.has(key)) {
-      v.allowShare = oldVideoShare.get(key);
+    if (!v.sizeBytes && prev.sizeBytes) {
+      v.sizeBytes = prev.sizeBytes;
     }
-    if (v.hideBrandName === undefined && oldVideoBrand.has(key)) {
-      v.hideBrandName = oldVideoBrand.get(key);
+    if (v.sortOrder === undefined && prev.sortOrder !== undefined) {
+      v.sortOrder = prev.sortOrder;
     }
-    if (v.password === undefined && oldVideoPassword.has(key) && oldVideoPassword.get(key)) {
-      v.password = oldVideoPassword.get(key);
-    }
-    if (v.color === undefined && oldVideoColor.has(key) && oldVideoColor.get(key)) {
-      v.color = oldVideoColor.get(key);
-    }
-    if (oldCustomCovers.has(key)) {
-      const cov = oldCustomCovers.get(key);
-      if (cov.customThumbnailUrl) {
-        v.customThumbnailUrl = cov.customThumbnailUrl;
-        v.coverUrl = cov.coverUrl || cov.customThumbnailUrl;
-        v.thumbnailUrl = cov.customThumbnailUrl;
-      }
-    }
+    v._prevOrder = (typeof prev.sortOrder === 'number') ? prev.sortOrder : prev._prevIdx;
   });
+
+  if ((target.videos || []).some(v => typeof v.sortOrder === 'number')) {
+    (draft.videos || []).sort((a, b) => {
+      const oa = (typeof a._prevOrder === 'number') ? a._prevOrder : 999999;
+      const ob = (typeof b._prevOrder === 'number') ? b._prevOrder : 999999;
+      return oa - ob;
+    });
+  }
+  (draft.videos || []).forEach(v => { delete v._prevOrder; });
 
   target.folders = draft.folders || [];
   target.videos = draft.videos || [];
@@ -388,12 +385,12 @@ function buildSafeClientPayload(req, { project, userDb, userId, type = 'project'
       lockedVideoId = targetVid ? targetVid.id : videoId;
     }
   } else if (type === 'folder' && folderId) {
-    const targetFolder = (project.folders || []).find(f => f.id === folderId || f.shortCode === code);
+    const targetFolder = (project.folders || []).find(f => f.id === folderId || f.shortCode === code || (f.customUrl && f.customUrl === code));
     const fChain = storage.getFolderPasswordChain(targetFolder || folderId, project, folderId);
     if (fChain.length > 0 && !isScopeAuthorized(req, fChain[0], userId, userDb)) {
       rootLocked = true;
       lockedTargetType = 'folder';
-      lockedTargetName = (targetFolder && targetFolder.name) || project.name;
+      lockedTargetName = (targetFolder && (targetFolder.customTitle || targetFolder.name)) || project.name;
       lockedFolderId = targetFolder ? targetFolder.id : folderId;
     }
   } else {
@@ -401,7 +398,7 @@ function buildSafeClientPayload(req, { project, userDb, userId, type = 'project'
     if (hasProjPassword && !isProjectAccessAuthorized(req, project, userId, userDb)) {
       rootLocked = true;
       lockedTargetType = 'project';
-      lockedTargetName = project.name;
+      lockedTargetName = project.customTitle || project.name;
     }
   }
 
@@ -409,11 +406,25 @@ function buildSafeClientPayload(req, { project, userDb, userId, type = 'project'
   let filteredComments = [];
 
   if (rootLocked) {
+    const lockedFolObj = lockedFolderId ? (project.folders || []).find(f => f.id === lockedFolderId) : null;
     safeProject = {
       id: project.id,
       name: project.name,
       slug: project.slug,
       shortCode: project.shortCode,
+      customUrl: project.customUrl || '',
+      customTitle: (lockedFolObj && lockedFolObj.customTitle) || project.customTitle || '',
+      customLogoUrl: (lockedFolObj && lockedFolObj.customLogoUrl) || project.customLogoUrl || '',
+      customTheme: (lockedFolObj && lockedFolObj.customTheme) || project.customTheme || 'dark',
+      showPageHeader: (lockedFolObj && lockedFolObj.showPageHeader !== undefined)
+        ? lockedFolObj.showPageHeader
+        : (project.showPageHeader !== undefined ? project.showPageHeader : true),
+      allowClientViewSwitch: (lockedFolObj && lockedFolObj.allowClientViewSwitch !== undefined)
+        ? lockedFolObj.allowClientViewSwitch
+        : Boolean(project.allowClientViewSwitch),
+      photoMosaic: (lockedFolObj && lockedFolObj.photoMosaic !== undefined)
+        ? lockedFolObj.photoMosaic
+        : (project.photoMosaic !== false),
       year: project.year,
       category: project.category,
       hideBrandName: project.hideBrandName,
@@ -721,10 +732,22 @@ app.delete('/api/accounts/:id', requireAuthor, (req, res) => {
 
 // 2. Create project
 app.post('/api/projects', requireAuthor, async (req, res) => {
-  const { name, year, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, category, divisionId } = req.body;
+  const {
+    name, year, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, category, divisionId,
+    customTitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64
+  } = req.body;
 
   if (!name) {
     return res.status(400).json({ error: 'Nome do projeto é obrigatório' });
+  }
+
+  const id = 'proj-' + Date.now();
+
+  if (customUrl !== undefined && String(customUrl).trim()) {
+    const urlCheck = storage.isCustomUrlAvailable(customUrl, id);
+    if (!urlCheck.available) {
+      return res.status(400).json({ error: urlCheck.reason || 'URL personalizada indisponível' });
+    }
   }
 
   const userDb = storage.getUserDb(req.user.id);
@@ -760,7 +783,6 @@ app.post('/api/projects', requireAuthor, async (req, res) => {
   const projYear = targetDiv ? targetDiv.name : ((year && String(year).trim()) || currentYear);
 
   const slug = generateSlug(name);
-  const id = 'proj-' + Date.now();
 
   const newProject = {
     id,
@@ -776,11 +798,25 @@ app.post('/api/projects', requireAuthor, async (req, res) => {
     allowComments: allowComments !== undefined ? Boolean(allowComments) : true,
     allowShare: allowShare !== undefined ? Boolean(allowShare) : true,
     hideBrandName: hideBrandName !== undefined ? Boolean(hideBrandName) : true,
-    photoMosaic: Boolean(photoMosaic),
+    photoMosaic: photoMosaic !== undefined ? Boolean(photoMosaic) : true,
+    customTitle: customTitle ? String(customTitle).trim() : '',
+    customTheme: (customTheme === 'light' || customTheme === 'dark') ? customTheme : 'dark',
+    allowClientViewSwitch: Boolean(allowClientViewSwitch),
+    showPageHeader: showPageHeader !== undefined ? Boolean(showPageHeader) : true,
+    customUrl: customUrl ? storage.sanitizeCustomUrl(customUrl) : '',
+    customLogoUrl: '',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     videos: []
   };
+
+  if (customLogoBase64) {
+    try {
+      newProject.customLogoUrl = validateAndSaveCustomLogo(customLogoBase64, id, '');
+    } catch (logoErr) {
+      return res.status(400).json({ error: logoErr.message });
+    }
+  }
 
   // Espelhamento real do Google Drive na criação (usando exclusivamente token do autor)
   if (newProject.driveLink) {
@@ -829,7 +865,17 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
     return res.status(400).json({ error: 'Projeto não encontrado' });
   }
 
-  const { name, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, year, category, divisionId, color } = req.body;
+  const {
+    name, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, year, category, divisionId, color,
+    customTitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64, removeCustomLogo
+  } = req.body;
+
+  if (customUrl !== undefined && String(customUrl).trim()) {
+    const urlCheck = storage.isCustomUrlAvailable(customUrl, probe.id);
+    if (!urlCheck.available) {
+      return res.status(400).json({ error: urlCheck.reason || 'URL personalizada indisponível' });
+    }
+  }
 
   // Espelha primeiro sobre uma cópia com os tokens do autor
   const draft = JSON.parse(JSON.stringify(probe));
@@ -876,6 +922,21 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
   if (allowShare !== undefined) existing.allowShare = Boolean(allowShare);
   if (hideBrandName !== undefined) existing.hideBrandName = Boolean(hideBrandName);
   if (photoMosaic !== undefined) existing.photoMosaic = Boolean(photoMosaic);
+  if (customTitle !== undefined) existing.customTitle = String(customTitle || '').trim();
+  if (customTheme !== undefined) existing.customTheme = (customTheme === 'light' || customTheme === 'dark') ? customTheme : 'dark';
+  if (allowClientViewSwitch !== undefined) existing.allowClientViewSwitch = Boolean(allowClientViewSwitch);
+  if (showPageHeader !== undefined) existing.showPageHeader = Boolean(showPageHeader);
+  if (customUrl !== undefined) existing.customUrl = customUrl ? storage.sanitizeCustomUrl(customUrl) : '';
+  if (removeCustomLogo) {
+    removeCustomLogoFile(existing.customLogoUrl);
+    existing.customLogoUrl = '';
+  } else if (customLogoBase64) {
+    try {
+      existing.customLogoUrl = validateAndSaveCustomLogo(customLogoBase64, existing.id, existing.customLogoUrl);
+    } catch (logoErr) {
+      return res.status(400).json({ error: logoErr.message });
+    }
+  }
   
   if (category !== undefined) {
     existing.category = String(category).trim();
@@ -968,7 +1029,17 @@ app.put('/api/projects/:id/folders/:folderId/comments', requireAuthor, async (re
   const folder = (project.folders || []).find(f => f.id === req.params.folderId);
   if (!folder) return res.status(404).json({ error: 'Pasta não encontrada' });
 
-  const { allowComments, allowShare, name, hideBrandName, color, password, photoMosaic } = req.body;
+  const {
+    allowComments, allowShare, name, hideBrandName, color, password, photoMosaic,
+    customTitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64, removeCustomLogo
+  } = req.body;
+
+  if (customUrl !== undefined && String(customUrl).trim()) {
+    const urlCheck = storage.isCustomUrlAvailable(customUrl, folder.id);
+    if (!urlCheck.available) {
+      return res.status(400).json({ error: urlCheck.reason || 'URL personalizada indisponível' });
+    }
+  }
   if (color !== undefined) {
     folder.color = color ? String(color).trim() : null;
   }
@@ -1013,11 +1084,36 @@ app.put('/api/projects/:id/folders/:folderId/comments', requireAuthor, async (re
   } else if (photoMosaic !== undefined) {
     folder.photoMosaic = Boolean(photoMosaic);
   }
+  if (customTitle !== undefined) {
+    folder.customTitle = String(customTitle || '').trim();
+  }
+  if (customTheme !== undefined) {
+    folder.customTheme = (customTheme === 'light' || customTheme === 'dark') ? customTheme : 'dark';
+  }
+  if (allowClientViewSwitch !== undefined) {
+    folder.allowClientViewSwitch = Boolean(allowClientViewSwitch);
+  }
+  if (showPageHeader !== undefined) {
+    folder.showPageHeader = Boolean(showPageHeader);
+  }
+  if (customUrl !== undefined) {
+    folder.customUrl = customUrl ? storage.sanitizeCustomUrl(customUrl) : '';
+  }
+  if (removeCustomLogo) {
+    removeCustomLogoFile(folder.customLogoUrl);
+    folder.customLogoUrl = '';
+  } else if (customLogoBase64) {
+    try {
+      folder.customLogoUrl = validateAndSaveCustomLogo(customLogoBase64, folder.id, folder.customLogoUrl);
+    } catch (logoErr) {
+      return res.status(400).json({ error: logoErr.message });
+    }
+  }
 
   project.updatedAt = new Date().toISOString();
   storage.saveUserDb(req.user.id, userDb);
 
-  if (folder.photoMosaic) {
+  if (folder.photoMosaic !== false) {
     warmMosaicPreviewsForProject(project, userDb, folder.id);
   }
 
@@ -1099,12 +1195,204 @@ app.put('/api/projects/:id/videos/:videoId/comments', requireAuthor, async (req,
   res.json({ success: true, video, password: video.password || '', allowComments: video.allowComments !== undefined ? video.allowComments : null, allowShare: video.allowShare !== undefined ? video.allowShare : null, hideBrandName: video.hideBrandName });
 });
 
-// 3.1.3 Definir frame como capa personalizada do vídeo
+// 3.1.3 Definir frame como capa personalizada do vídeo & Logos Personalizados
 const APP_DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const COVERS_DIR = path.join(APP_DATA_DIR, 'covers');
 try { fs.mkdirSync(COVERS_DIR, { recursive: true }); } catch (e) {}
+const LOGOS_DIR = path.join(APP_DATA_DIR, 'logos');
+try { fs.mkdirSync(LOGOS_DIR, { recursive: true }); } catch (e) {}
 const PREVIEW_CACHE_DIR = path.join(APP_DATA_DIR, 'preview_cache');
 try { fs.mkdirSync(PREVIEW_CACHE_DIR, { recursive: true }); } catch (e) {}
+
+function removeCustomLogoFile(existingLogoUrl) {
+  if (!existingLogoUrl || typeof existingLogoUrl !== 'string' || !existingLogoUrl.startsWith('/api/logos/')) return;
+  const oldName = path.basename(existingLogoUrl.replace('/api/logos/', ''));
+  const oldPath = path.join(LOGOS_DIR, oldName);
+  if (fs.existsSync(oldPath)) {
+    try { fs.unlinkSync(oldPath); } catch (e) {}
+  }
+}
+
+function pngBufferHasAlphaSupport(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 33) return false;
+  // PNG Magic Header: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4E || buf[3] !== 0x47 ||
+    buf[4] !== 0x0D || buf[5] !== 0x0A || buf[6] !== 0x1A || buf[7] !== 0x0A
+  ) {
+    return false;
+  }
+  // IHDR chunk starts at byte 8 (length: 8..11, type 'IHDR': 12..15, data: 16..28)
+  const ihdrType = buf.toString('ascii', 12, 16);
+  if (ihdrType !== 'IHDR') return false;
+  const colorType = buf[25];
+  // ColorType 4 = Grayscale + Alpha, ColorType 6 = Truecolor RGBA
+  if (colorType === 4 || colorType === 6) return true;
+  // ColorType 0, 2 or 3 can have transparency if a tRNS chunk exists
+  let offset = 8;
+  while (offset + 8 <= buf.length) {
+    const chunkLen = buf.readUInt32BE(offset);
+    const chunkType = buf.toString('ascii', offset + 4, offset + 8);
+    if (chunkType === 'tRNS') return true;
+    if (chunkType === 'IDAT' || chunkType === 'IEND') break;
+    offset += 12 + chunkLen;
+  }
+  return false;
+}
+
+function validateAndSaveCustomLogo(base64Str, entityId, oldLogoUrl) {
+  if (!base64Str || typeof base64Str !== 'string') {
+    throw new Error('Arquivo de logo inválido.');
+  }
+  const matches = base64Str.match(/^data:image\/png;base64,([\s\S]+)$/i);
+  if (!matches) {
+    throw new Error('O logo personalizado precisa estar obrigatoriamente em formato PNG com fundo transparente.');
+  }
+  const buffer = Buffer.from(matches[1].replace(/\s+/g, ''), 'base64');
+  if (!buffer || buffer.length === 0) {
+    throw new Error('Arquivo PNG inválido ou vazio.');
+  }
+  if (buffer.length > 1048576) {
+    throw new Error('O logo personalizado deve ter no máximo 1 MB.');
+  }
+  if (!pngBufferHasAlphaSupport(buffer)) {
+    throw new Error('O PNG enviado não possui canal de transparência (fundo transparente obrigatório).');
+  }
+
+  fs.mkdirSync(LOGOS_DIR, { recursive: true });
+  const safeEntityId = String(entityId || 'logo').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const fileName = `logo_${safeEntityId}_${Date.now()}.png`;
+  const filePath = path.join(LOGOS_DIR, fileName);
+
+  removeCustomLogoFile(oldLogoUrl);
+  fs.writeFileSync(filePath, buffer);
+  return `/api/logos/${fileName}`;
+}
+
+app.get('/api/logos/:fileName', (req, res) => {
+  const safeName = path.basename(req.params.fileName);
+  const filePath = path.join(LOGOS_DIR, safeName);
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).send('Logo não encontrado');
+  }
+  res.setHeader('Content-Type', 'image/png');
+  res.setHeader('Cache-Control', 'public, max-age=2592000');
+  fs.createReadStream(filePath).pipe(res);
+});
+
+// 3.1.3b Reordenar arquivos (fotos/vídeos) e subpastas na galeria (Modo Administrador)
+app.put('/api/projects/:id/reorder', requireAuthor, (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const project = (userDb.projects || []).find(p => p.id === req.params.id);
+  if (!project) return res.status(404).json({ error: 'Projeto não encontrado' });
+
+  const { videoIds, folderIds } = req.body || {};
+
+  if (Array.isArray(folderIds) && folderIds.length > 0 && Array.isArray(project.folders)) {
+    const orderSet = new Map(folderIds.map((fid, i) => [fid, i]));
+    const matchingIndices = [];
+    const matchingItems = [];
+    project.folders.forEach((f, idx) => {
+      if (orderSet.has(f.id)) {
+        matchingIndices.push(idx);
+        matchingItems.push(f);
+      }
+    });
+    matchingItems.sort((a, b) => orderSet.get(a.id) - orderSet.get(b.id));
+    matchingIndices.forEach((slotIdx, i) => {
+      project.folders[slotIdx] = matchingItems[i];
+    });
+    project.folders.forEach((f, idx) => { f.sortOrder = idx; });
+  }
+
+  if (Array.isArray(videoIds) && videoIds.length > 0 && Array.isArray(project.videos)) {
+    const orderSet = new Map(videoIds.map((vid, i) => [vid, i]));
+    const matchingIndices = [];
+    const matchingItems = [];
+    project.videos.forEach((v, idx) => {
+      if (orderSet.has(v.id)) {
+        matchingIndices.push(idx);
+        matchingItems.push(v);
+      }
+    });
+    matchingItems.sort((a, b) => orderSet.get(a.id) - orderSet.get(b.id));
+    matchingIndices.forEach((slotIdx, i) => {
+      project.videos[slotIdx] = matchingItems[i];
+    });
+    project.videos.forEach((v, idx) => { v.sortOrder = idx; });
+  }
+
+  project.updatedAt = new Date().toISOString();
+  storage.saveUserDb(req.user.id, userDb);
+  res.json({ success: true, folders: project.folders, videos: project.videos });
+});
+
+function parseFormattedSizeToBytes(sizeStr) {
+  if (!sizeStr) return 0;
+  if (typeof sizeStr === 'number' && sizeStr > 0) return Math.round(sizeStr);
+  const str = String(sizeStr).trim().replace(',', '.');
+  const m = str.match(/^([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
+  if (!m) return 0;
+  const val = parseFloat(m[1]);
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  const unit = m[2].toUpperCase();
+  const mult = unit === 'TB' ? 1099511627776 : (unit === 'GB' ? 1073741824 : (unit === 'MB' ? 1048576 : (unit === 'KB' ? 1024 : 1)));
+  return Math.round(val * mult);
+}
+
+app.get('/api/system/disk-space', (req, res) => {
+  try {
+    if (typeof fs.statfsSync === 'function') {
+      const stats = fs.statfsSync(APP_DATA_DIR);
+      const bsize = Number(stats.bsize || stats.frsize || 4096);
+      const freeBytes = Number(stats.bavail) * bsize;
+      const totalBytes = Number(stats.blocks) * bsize;
+      return res.json({ supported: true, freeBytes, totalBytes });
+    }
+  } catch (e) {}
+  res.json({ supported: false, freeBytes: null, totalBytes: null });
+});
+
+app.post('/api/projects/:id/download-preflight', async (req, res) => {
+  try {
+    const found = storage.findUserByProjectId(req.params.id);
+    if (!found || !found.project) {
+      return res.status(404).json({ error: 'Projeto não encontrado' });
+    }
+    const { project, userDb, userId } = found;
+    if (!isProjectAccessAuthorized(req, project, userId, userDb)) {
+      return res.status(401).json({ error: 'Acesso bloqueado: senha necessária' });
+    }
+
+    const { itemIds } = req.body || {};
+    const idSet = Array.isArray(itemIds) && itemIds.length > 0 ? new Set(itemIds) : null;
+    const targetVideos = (project.videos || []).filter(v => (!idSet || idSet.has(v.id)) && isVideoAccessAuthorized(req, v, project, userId, userDb));
+
+    let totalBytes = 0;
+    const items = targetVideos.map(v => {
+      const bytes = (Number(v.sizeBytes) > 0) ? Number(v.sizeBytes) : parseFormattedSizeToBytes(v.size);
+      totalBytes += bytes;
+      return {
+        id: v.id,
+        fileName: v.fileName || v.title || 'arquivo',
+        sizeBytes: bytes
+      };
+    });
+
+    let serverFreeBytes = null;
+    try {
+      if (typeof fs.statfsSync === 'function') {
+        const stats = fs.statfsSync(APP_DATA_DIR);
+        const bsize = Number(stats.bsize || stats.frsize || 4096);
+        serverFreeBytes = Number(stats.bavail) * bsize;
+      }
+    } catch (e) {}
+
+    res.json({ totalBytes, count: items.length, items, serverFreeBytes });
+  } catch (err) {
+    res.status(500).json({ error: 'Erro ao calcular tamanho do download' });
+  }
+});
 
 app.post('/api/projects/:id/videos/:videoId/cover', requireAuthor, async (req, res) => {
   const userDb = storage.getUserDb(req.user.id);
@@ -4357,7 +4645,7 @@ function warmMosaicPreviewsForProject(project, userDb, targetFolderId = null) {
             }
           }
         }
-      } else if (!project.photoMosaic) {
+      } else if (project.photoMosaic === false) {
         const mosaicRoots = folders.filter(f => f.photoMosaic).map(f => f.id);
         if (mosaicRoots.length === 0) return;
         allowedFolderIds = new Set(mosaicRoots);
@@ -4373,16 +4661,19 @@ function warmMosaicPreviewsForProject(project, userDb, targetFolderId = null) {
         }
       }
 
-      const photos = (project.videos || []).filter(v => {
-        if (!v || !v.driveFileId || v.type !== 'image' || v.subType === 'psd' || v.subType === 'ai') return false;
+      const mosaicMedia = (project.videos || []).filter(v => {
+        if (!v || !v.driveFileId) return false;
+        const isImg = v.type === 'image' && v.subType !== 'psd' && v.subType !== 'ai';
+        const isVid = v.type === 'video';
+        if (!isImg && !isVid) return false;
         if (!allowedFolderIds) return true;
         return allowedFolderIds.has(v.driveFolderId || v.folderId);
       });
 
-      for (const photo of photos) {
+      for (const media of mosaicMedia) {
         await Promise.all([
-          ensureDrivePreviewCached(userDb, photo.driveFileId, 400, photo),
-          ensureDrivePreviewCached(userDb, photo.driveFileId, 600, photo)
+          ensureDrivePreviewCached(userDb, media.driveFileId, 400, media),
+          ensureDrivePreviewCached(userDb, media.driveFileId, 600, media)
         ]);
       }
     } catch (e) {}
@@ -4455,7 +4746,39 @@ app.get('/api/stream/preview', async (req, res) => {
       }
     }
 
-    // Fallback final: Stream original
+    // Fallback para vídeos sem thumbnailLink no Google Drive: nunca despejar o .mp4 bruto numa tag <img>!
+    if (video && video.type === 'video') {
+      try {
+        let ffmpegPath = 'ffmpeg';
+        try { ffmpegPath = require('ffmpeg-static') || 'ffmpeg'; } catch (e) {}
+        const token = await google.getDriveAccessToken(() => userDb);
+        const driveMediaUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`;
+        const tempOutput = `${cacheBase}.jpg`;
+        await new Promise((resolve, reject) => {
+          const proc = spawn(ffmpegPath, [
+            '-y',
+            '-headers', `Authorization: Bearer ${token}\r\n`,
+            '-ss', '0.5',
+            '-i', driveMediaUrl,
+            '-frames:v', '1',
+            '-vf', `scale='min(${sizeBucket},iw)':-2`,
+            '-q:v', '4',
+            tempOutput
+          ]);
+          proc.on('close', code => (code === 0 && fs.existsSync(tempOutput) && fs.statSync(tempOutput).size > 0) ? resolve() : reject(new Error('ffmpeg thumb failed')));
+          proc.on('error', reject);
+        });
+        if (fs.existsSync(tempOutput) && fs.statSync(tempOutput).size > 0) {
+          res.setHeader('Content-Type', 'image/jpeg');
+          res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+          return fs.createReadStream(tempOutput).pipe(res);
+        }
+      } catch (vThumbErr) {
+        return res.status(404).send('Miniatura de vídeo indisponível');
+      }
+    }
+
+    // Fallback final (apenas imagens): Stream original
     return driveApi.streamFile(req, res, userDb, fileId, { download: false, fileName: (video && video.fileName) || 'preview.jpg' });
   } catch (err) {
     console.error('Erro na rota /api/stream/preview:', err.message);
@@ -4862,7 +5185,7 @@ app.get('/entrega/:slug', (req, res) => {
     const authorName = (userDb && userDb.settings && userDb.settings.authorName) || (userDb && userDb.user && userDb.user.name) || 'Giffú';
     const authorColor = (userDb && userDb.settings && userDb.settings.defaultColor) || '#FF5400';
     let hideBrand = project ? (project.hideBrandName !== false) : true;
-    let title = project.name || (hideBrand ? 'Cloud' : `${authorName} Cloud`);
+    let title = (project && project.customTitle) || project.name || (hideBrand ? 'Cloud' : `${authorName} Cloud`);
     let ogImageUrl = null;
     if (type === 'file' && videoId) {
       const vid = (project.videos || []).find(v => v.id === videoId || v.driveFileId === videoId || v.shortCode === codeOrSlug);
@@ -4870,15 +5193,15 @@ app.get('/entrega/:slug', (req, res) => {
         hideBrand = vid.hideBrandName !== false;
       }
       if (vid) {
-        title = vid.title || project.name;
+        title = vid.title || project.customTitle || project.name;
         ogImageUrl = getOgImageUrl(req, userDb, { code: codeOrSlug, drive: vid.driveFileId, video: vid.id });
       }
     } else if (type === 'folder' && folderId) {
-      const f = (project.folders || []).find(fol => fol.id === folderId || fol.shortCode === codeOrSlug);
+      const f = (project.folders || []).find(fol => fol.id === folderId || fol.shortCode === codeOrSlug || (fol.customUrl && fol.customUrl === codeOrSlug.toLowerCase()));
       if (f && f.hideBrandName !== undefined) {
         hideBrand = f.hideBrandName !== false;
       }
-      if (f) title = f.name || project.name;
+      if (f) title = f.customTitle || f.name || project.customTitle || project.name;
       ogImageUrl = getOgImageUrl(req, userDb, { code: codeOrSlug });
     } else {
       ogImageUrl = getOgImageUrl(req, userDb, { code: codeOrSlug, proj: project.slug || project.id });
@@ -4914,7 +5237,7 @@ app.get('/:code', (req, res, next) => {
     const authorName = (userDb && userDb.settings && userDb.settings.authorName) || (userDb && userDb.user && userDb.user.name) || 'Giffú';
     const authorColor = (userDb && userDb.settings && userDb.settings.defaultColor) || '#FF5400';
     let hideBrand = project ? (project.hideBrandName !== false) : true;
-    let title = project.name || (hideBrand ? 'Cloud' : `${authorName} Cloud`);
+    let title = (project && project.customTitle) || project.name || (hideBrand ? 'Cloud' : `${authorName} Cloud`);
     let ogImageUrl = null;
 
     if (type === 'file' && videoId) {
@@ -4923,15 +5246,15 @@ app.get('/:code', (req, res, next) => {
         hideBrand = vid.hideBrandName !== false;
       }
       if (vid) {
-        title = vid.title || project.name;
+        title = vid.title || project.customTitle || project.name;
         ogImageUrl = getOgImageUrl(req, userDb, { code: rawCode, drive: vid.driveFileId, video: vid.id });
       }
     } else if (type === 'folder' && folderId) {
-      const f = (project.folders || []).find(fol => fol.id === folderId || fol.shortCode === code);
+      const f = (project.folders || []).find(fol => fol.id === folderId || fol.shortCode === code || (fol.customUrl && fol.customUrl === code));
       if (f && f.hideBrandName !== undefined) {
         hideBrand = f.hideBrandName !== false;
       }
-      if (f) title = f.name || project.name;
+      if (f) title = f.customTitle || f.name || project.customTitle || project.name;
       ogImageUrl = getOgImageUrl(req, userDb, { code: rawCode });
     } else {
       ogImageUrl = getOgImageUrl(req, userDb, { code: rawCode, proj: project.slug || project.id });

@@ -1397,12 +1397,19 @@ class EntregaApp {
   }
 
   get galleryViewMode() {
-    if (this.isClientMode && this.isClientPhotoMosaicActive()) {
+    if (this.isClientMode) {
+      const cust = this.getEffectiveCustomization();
+      if (cust.mosaicEnabled) {
+        if (cust.allowClientViewSwitch && this.clientChosenViewMode) {
+          return this.clientChosenViewMode;
+        }
+        return 'mosaic';
+      }
+      if (this.clientChosenViewMode === 'columns' || this.clientChosenViewMode === 'grid') {
+        return this.clientChosenViewMode;
+      }
       return 'grid';
     }
-    // Se estiver ativamente em sessão de colunas (navegando dentro da visualização em colunas),
-    // permanece em colunas até que o usuário clique expressamente no botão de galeria (grid)
-    // ou abra um arquivo no player.
     if (this._isColumnsNavActive) {
       return 'columns';
     }
@@ -1410,13 +1417,32 @@ class EntregaApp {
     if (projId && this.projectViewModes && this.projectViewModes[projId]) {
       return this.projectViewModes[projId];
     }
-    return this.getDefaultViewMode(); // Padrão das configurações do sistema caso o diretório ainda não tenha preferência salva
+    return this.getDefaultViewMode();
+  }
+
+  setClientChosenViewMode(mode) {
+    if (!['mosaic', 'grid', 'columns'].includes(mode)) mode = 'mosaic';
+    this.clientChosenViewMode = mode;
+    this._isColumnsNavActive = (mode === 'columns');
+    if (mode === 'columns' && this.selectedProject) {
+      this.columnsActiveCategory = this.selectedProject.category || null;
+      this.columnsActiveDivisionId = this.selectedProject.divisionId || null;
+      this.columnsPreviewItemId = null;
+      this._columnsFocusedColType = 'folders';
+      this._columnsFocusedColIndex = null;
+    }
+    const container = document.getElementById('mainContentArea');
+    if (container) {
+      this.renderGalleryView(container);
+    }
   }
 
   setGalleryViewMode(mode, targetProjectId = null) {
-    if (mode !== 'columns' && mode !== 'grid') mode = 'grid';
-    // Se o usuário alternar para colunas, marca a sessão ativa de navegação em colunas.
-    // Se alternar para grid, desativa a navegação em colunas.
+    if (this.isClientMode) {
+      this.setClientChosenViewMode(mode);
+      return;
+    }
+    if (!['columns', 'grid', 'mosaic'].includes(mode)) mode = 'grid';
     this._isColumnsNavActive = (mode === 'columns');
     const projId = targetProjectId || this.selectedProject?.id;
     if (!this.projectViewModes) this.projectViewModes = {};
@@ -1425,7 +1451,7 @@ class EntregaApp {
       try {
         localStorage.setItem('giffu_project_view_modes', JSON.stringify(this.projectViewModes));
       } catch (e) {}
-      if (this.authorSession) {
+      if (this.authorSession && (mode === 'grid' || mode === 'columns')) {
         this.syncUiPreferencesToCloud({ projectViewModes: { [projId]: mode } });
       }
     }
@@ -1707,34 +1733,24 @@ class EntregaApp {
     return true;
   }
 
+  isMosaicVisualItem(item) {
+    if (!item) return false;
+    if (this.isPhotoItem(item)) return true;
+    return this.getItemType(item) === 'video';
+  }
+
   folderHasOnlyPhotos(folder, proj) {
     if (!folder || !proj) return false;
-    const folderSet = this.getDescendantFolderIds(proj, folder.id);
-    const items = (proj.videos || []).filter(v => folderSet.has(v.driveFolderId || v.folderId));
-    if (items.length === 0) {
-      // Em modo cliente, se subpastas filhas ainda estiverem trancadas com senha própria, permite manter o estado se houver subpastas
-      if (this.isClientMode && (proj.folders || []).some(f => f.parentId === folder.id)) {
-        return true;
-      }
-      return false;
-    }
-    return items.every(v => this.isPhotoItem(v));
+    return true;
   }
 
   projectHasOnlyPhotos(proj) {
     if (!proj || proj.isFile || proj.isIsolatedFile) return false;
-    const items = proj.videos || [];
-    if (items.length === 0) {
-      if (this.isClientMode && (proj.folders || []).length > 0 && proj.photoMosaic) {
-        return true;
-      }
-      return false;
-    }
-    return items.every(v => this.isPhotoItem(v));
+    return true;
   }
 
   isPhotoMosaicEnabledForFolder(folder, proj) {
-    if (!proj) return false;
+    if (!proj || proj.isFile || proj.isIsolatedFile) return false;
     if (folder) {
       if (folder.photoMosaic !== undefined && folder.photoMosaic !== null) {
         return Boolean(folder.photoMosaic);
@@ -1755,11 +1771,23 @@ class EntregaApp {
         curr = parent;
       }
     }
-    return Boolean(proj.photoMosaic);
+    // Mosaico agora é o padrão (true) a menos que expressamente desativado (false)
+    return proj.photoMosaic !== false;
   }
 
-  isClientPhotoMosaicActive(proj = this.selectedProject, targetFolder = undefined) {
-    if (!this.isClientMode || !proj || proj.isFile || proj.isIsolatedFile) return false;
+  getEffectiveCustomization(proj = this.selectedProject, targetFolder = undefined) {
+    if (!proj) {
+      return {
+        mosaicEnabled: true,
+        customTitle: '',
+        displayHeroTitle: '',
+        customLogoUrl: '',
+        customTheme: 'dark',
+        allowClientViewSwitch: false,
+        showPageHeader: true,
+        customUrl: ''
+      };
+    }
     const folders = proj.folders || [];
     let activeFolder = targetFolder;
     if (activeFolder === undefined) {
@@ -1770,11 +1798,76 @@ class EntregaApp {
         activeFolder = folders.find(f => f.id === this.scopedFolderId) || null;
       }
     }
-    if (!this.isPhotoMosaicEnabledForFolder(activeFolder, proj)) return false;
+
+    const foldersMap = new Map(folders.map(f => [f.id, f]));
+    const chain = [];
     if (activeFolder) {
-      return this.folderHasOnlyPhotos(activeFolder, proj);
+      let curr = activeFolder;
+      const visited = new Set();
+      while (curr && !visited.has(curr.id)) {
+        visited.add(curr.id);
+        chain.push(curr);
+        if (this.scopedFolderId && curr.id === this.scopedFolderId) break;
+        curr = curr.parentId ? foldersMap.get(curr.parentId) : null;
+      }
     }
-    return this.projectHasOnlyPhotos(proj);
+
+    const resolveProp = (key, fallbackVal) => {
+      for (const f of chain) {
+        if (f[key] !== undefined && f[key] !== null && f[key] !== '') {
+          return f[key];
+        }
+      }
+      if (proj[key] !== undefined && proj[key] !== null && proj[key] !== '') {
+        return proj[key];
+      }
+      return fallbackVal;
+    };
+
+    const resolveBool = (key, fallbackBool) => {
+      for (const f of chain) {
+        if (typeof f[key] === 'boolean') return f[key];
+      }
+      if (typeof proj[key] === 'boolean') return proj[key];
+      return fallbackBool;
+    };
+
+    const mosaicEnabled = this.isPhotoMosaicEnabledForFolder(activeFolder, proj);
+    const customLogoUrl = resolveProp('customLogoUrl', '');
+    const customTheme = resolveProp('customTheme', 'dark') === 'light' ? 'light' : 'dark';
+    const allowClientViewSwitch = resolveBool('allowClientViewSwitch', false);
+    const showPageHeader = resolveBool('showPageHeader', true);
+    const ownCustomTitle = activeFolder
+      ? (activeFolder.customTitle || '')
+      : (proj.customTitle || '');
+    const displayHeroTitle = activeFolder
+      ? (activeFolder.customTitle || activeFolder.name || proj.customTitle || proj.name)
+      : (proj.customTitle || proj.name);
+    const customUrl = activeFolder ? (activeFolder.customUrl || '') : (proj.customUrl || '');
+
+    return {
+      mosaicEnabled,
+      customTitle: ownCustomTitle,
+      displayHeroTitle,
+      customLogoUrl,
+      customTheme,
+      allowClientViewSwitch,
+      showPageHeader,
+      customUrl
+    };
+  }
+
+  isClientPhotoMosaicActive(proj = this.selectedProject, targetFolder = undefined) {
+    if (!proj || proj.isFile || proj.isIsolatedFile) return false;
+    if (this.isClientMode) {
+      const cust = this.getEffectiveCustomization(proj, targetFolder);
+      if (!cust.mosaicEnabled) return false;
+      if (cust.allowClientViewSwitch && this.clientChosenViewMode && this.clientChosenViewMode !== 'mosaic') {
+        return false;
+      }
+      return true;
+    }
+    return this.galleryViewMode === 'mosaic';
   }
 
   getPhotoNumericRatio(item) {
@@ -1808,24 +1901,25 @@ class EntregaApp {
     if (item.aspectRatio && arMap[item.aspectRatio]) {
       return arMap[item.aspectRatio];
     }
-    return 1.5;
+    return this.getItemType(item) === 'video' ? (16 / 9) : 1.5;
   }
 
   partitionPhotoMosaicRows(items, containerWidth = 0) {
-    const maxPerRow = 6;
+    const maxPerRow = 5;
     const vw = window.innerWidth || 1280;
-    const effectiveWidth = containerWidth > 180 ? containerWidth : Math.max(280, vw - (vw <= 640 ? 32 : 80));
+    const gap = vw <= 640 ? 4 : 6;
+    const effectiveWidth = containerWidth > 180 ? containerWidth : Math.max(280, vw - (vw <= 640 ? 28 : 96));
     let targetRowHeight;
     if (vw <= 640) {
-      targetRowHeight = Math.max(104, Math.min(128, effectiveWidth * 0.31));
+      targetRowHeight = Math.max(115, Math.min(148, effectiveWidth * 0.34));
     } else if (vw <= 1024) {
-      targetRowHeight = Math.max(150, Math.min(190, effectiveWidth * 0.22));
+      targetRowHeight = Math.max(170, Math.min(220, effectiveWidth * 0.24));
     } else {
-      targetRowHeight = Math.max(195, Math.min(245, effectiveWidth * 0.16));
+      targetRowHeight = Math.max(215, Math.min(275, effectiveWidth * 0.185));
     }
-    const targetSum = Math.max(2.2, effectiveWidth / targetRowHeight);
+    const targetSum = Math.max(1.9, effectiveWidth / targetRowHeight);
 
-    const rows = [];
+    const rawRows = [];
     let currentRow = [];
     let currentSum = 0;
 
@@ -1843,7 +1937,7 @@ class EntregaApp {
       const nextLen = currentRow.length + 1;
 
       if (nextLen > maxPerRow) {
-        rows.push({ entries: currentRow, sum: currentSum, partial: false, spacerGrow: 0 });
+        rawRows.push({ entries: currentRow, sum: currentSum, partial: false, spacerGrow: 0 });
         currentRow = [{ item, ratio }];
         currentSum = ratio;
         continue;
@@ -1852,14 +1946,14 @@ class EntregaApp {
       if (nextSum >= targetSum) {
         const diffWithout = Math.abs(targetSum - currentSum);
         const diffWith = Math.abs(nextSum - targetSum);
-        if (diffWith <= diffWithout * 1.15 || (currentRow.length === 1 && nextSum <= targetSum * 1.6)) {
+        if (diffWith <= diffWithout * 1.15 || (currentRow.length === 1 && nextSum <= targetSum * 1.65)) {
           currentRow.push({ item, ratio });
           currentSum = nextSum;
-          rows.push({ entries: currentRow, sum: currentSum, partial: false, spacerGrow: 0 });
+          rawRows.push({ entries: currentRow, sum: currentSum, partial: false, spacerGrow: 0 });
           currentRow = [];
           currentSum = 0;
         } else {
-          rows.push({ entries: currentRow, sum: currentSum, partial: false, spacerGrow: 0 });
+          rawRows.push({ entries: currentRow, sum: currentSum, partial: false, spacerGrow: 0 });
           currentRow = [{ item, ratio }];
           currentSum = ratio;
         }
@@ -1870,8 +1964,8 @@ class EntregaApp {
     }
 
     if (currentRow.length > 0) {
-      const isPartial = currentSum < targetSum * 0.78 && currentRow.length < maxPerRow;
-      rows.push({
+      const isPartial = currentSum < targetSum * 0.80 && currentRow.length < maxPerRow;
+      rawRows.push({
         entries: currentRow,
         sum: currentSum,
         partial: isPartial,
@@ -1879,10 +1973,24 @@ class EntregaApp {
       });
     }
 
-    return rows;
+    // Calcula a altura exata em pixels de cada linha para garantir proporção matemática 100% fiel sem distorção
+    return rawRows.map(row => {
+      const hasSpacer = row.partial && row.spacerGrow > 0.01;
+      const flexSlotCount = row.entries.length + (hasSpacer ? 1 : 0);
+      const totalGapsPx = gap * Math.max(0, flexSlotCount - 1);
+      const availWidth = Math.max(120, effectiveWidth - totalGapsPx);
+      const totalRatio = Math.max(0.35, row.sum + (hasSpacer ? row.spacerGrow : 0));
+      const exactHeight = availWidth / totalRatio;
+      return {
+        ...row,
+        rowHeightPx: Math.max(70, Math.min(vw <= 640 ? 420 : 620, exactHeight))
+      };
+    });
   }
 
   renderMosaicPhotoTile(item, ratio, idx) {
+    const itemType = this.getItemType(item);
+    const isVideo = itemType === 'video';
     const isSelected = this.isSelectionMode && this.selectedMediaIds && this.selectedMediaIds.has(item.id);
     const isHighlighted = Boolean(this.highlightedMediaId && this.highlightedMediaId === item.id);
     const isProtected = this.isVideoPasswordProtected(item, this.selectedProject);
@@ -1893,20 +2001,27 @@ class EntregaApp {
         ? `/api/stream/preview?drive=${encodeURIComponent(item.driveFileId)}&size=${previewSize}`
         : (item.previewUrl || item.thumbnailUrl || item.url));
     const hasExplicitDims = Boolean((item.width && item.height) || /\d+\s*[x×]\s*\d+/i.test(String(item.dimensions || item.resolution || '')));
+    const canAdminReorder = !this.isClientMode && !this.isSelectionMode;
+    const unresolvedCount = this.getUnresolvedCommentsCount(item.id);
 
     return `
-      <div class="video-card mosaic-photo-tile ${isSelected ? 'selected-for-batch' : ''} ${isHighlighted ? 'highlighted-search-item' : ''} ${isLockedClient ? 'locked-media-card' : ''}"
+      <div class="video-card mosaic-photo-tile ${isVideo ? 'mosaic-video-tile' : ''} ${isSelected ? 'selected-for-batch' : ''} ${isHighlighted ? 'highlighted-search-item' : ''} ${isLockedClient ? 'locked-media-card' : ''}"
            data-video-id="${item.id}"
-           data-type="image"
+           data-type="${itemType}"
            data-ratio="${ratio.toFixed(4)}"
            data-has-dims="${hasExplicitDims ? '1' : '0'}"
-           style="flex: ${ratio.toFixed(4)} 1 0px; aspect-ratio: ${ratio.toFixed(4)};">
+           ${canAdminReorder ? 'draggable="true"' : ''}
+           style="flex: ${ratio.toFixed(4)} 1 0px; height: 100%;">
         ${this.isSelectionMode ? `
           <div class="media-checkbox-container ${isSelected ? 'checked' : ''}" data-id="${item.id}" title="${isSelected ? 'Desmarcar' : 'Selecionar'}">
             ${isSelected ? `
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>
             ` : ''}
           </div>
+        ` : ''}
+
+        ${unresolvedCount > 0 ? `
+          <div class="mosaic-unresolved-indicator" title="${unresolvedCount} comentário${unresolvedCount > 1 ? 's' : ''} pendente${unresolvedCount > 1 ? 's' : ''}">${unresolvedCount}</div>
         ` : ''}
 
         ${isProtected && isLockedClient ? `
@@ -1918,7 +2033,7 @@ class EntregaApp {
         ${isLockedClient ? `
           <div class="card-file-display card-locked-display" style="width: 100%; height: 100%;">
             <div class="file-icon-box locked-box">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>
               </svg>
             </div>
@@ -1927,16 +2042,30 @@ class EntregaApp {
           <img class="mosaic-photo-img"
                src="${mosaicImgSrc}"
                alt="${this.escapeHtml(this.getDisplayTitle(item))}"
-               loading="${idx < 18 ? 'eager' : 'lazy'}"
+               loading="${idx < 16 ? 'eager' : 'lazy'}"
                fetchpriority="${idx < 6 ? 'high' : 'auto'}"
                decoding="async"
-               onerror="window.handleMediaThumbError && window.handleMediaThumbError(this, '${item.driveFileId || ''}', '${item.url || ''}')" />
+               onerror="window.handleMediaThumbError && window.handleMediaThumbError(this, '${item.driveFileId || ''}', '${isVideo ? '' : (item.url || '')}')" />
+          ${isVideo ? `
+            <div class="mosaic-video-overlay-hint" aria-label="Vídeo">
+              <span class="mosaic-video-play-glyph">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+              </span>
+              ${item.duration ? `<span class="mosaic-video-duration">${this.escapeHtml(item.duration)}</span>` : ''}
+            </div>
+          ` : ''}
+          ${canAdminReorder ? `
+            <div class="mosaic-admin-drag-hint" title="Arraste para reposicionar">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>
+            </div>
+          ` : ''}
         `}
       </div>
     `;
   }
 
   buildClientPhotoMosaicHtml(items, containerWidth = 0) {
+    if (!items || items.length === 0) return '';
     const rows = this.partitionPhotoMosaicRows(items, containerWidth);
     let globalIdx = 0;
     const rowsHtml = rows.map(row => {
@@ -1946,9 +2075,9 @@ class EntregaApp {
         return html;
       }).join('');
       const spacerHtml = row.partial && row.spacerGrow > 0.01
-        ? `<div class="photo-mosaic-spacer" aria-hidden="true" style="flex: ${row.spacerGrow.toFixed(4)} 1 0px;"></div>`
+        ? `<div class="photo-mosaic-spacer" aria-hidden="true" style="flex: ${row.spacerGrow.toFixed(4)} 1 0px; height: 100%;"></div>`
         : '';
-      return `<div class="photo-mosaic-row">${tilesHtml}${spacerHtml}</div>`;
+      return `<div class="photo-mosaic-row" style="height: ${row.rowHeightPx.toFixed(2)}px;">${tilesHtml}${spacerHtml}</div>`;
     }).join('');
 
     return `
@@ -1956,6 +2085,223 @@ class EntregaApp {
         ${rowsHtml}
       </div>
     `;
+  }
+
+  buildMosaicHeroHeaderHtml(gData) {
+    const { proj, currentFolder, scopedFolder, breadcrumbTrail } = gData;
+    const cust = this.getEffectiveCustomization(proj, currentFolder || scopedFolder || null);
+    const heroTitle = cust.displayHeroTitle || proj.name;
+
+    // Coleta fotos (ou capas de vídeos se não houver fotos) desbloqueadas para o slideshow aleatório
+    const scopeRootId = (currentFolder && currentFolder.id) || (scopedFolder && scopedFolder.id) || null;
+    let pool = [];
+    if (scopeRootId) {
+      const desc = this.getDescendantFolderIds(proj, scopeRootId);
+      desc.add(scopeRootId);
+      pool = (proj.videos || []).filter(v => desc.has(v.driveFolderId || v.folderId) && !this.isVideoLockedForClient(v, proj));
+    } else {
+      pool = (proj.videos || []).filter(v => !this.isVideoLockedForClient(v, proj));
+    }
+
+    let slideCandidates = pool.filter(v => this.isPhotoItem(v));
+    if (slideCandidates.length === 0) {
+      slideCandidates = pool.filter(v => this.getItemType(v) === 'video' && (v.customThumbnailUrl || v.driveFileId));
+    }
+
+    const slideUrls = [];
+    if (slideCandidates.length > 0) {
+      const shuffled = [...slideCandidates];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = shuffled[i];
+        shuffled[i] = shuffled[j];
+        shuffled[j] = tmp;
+      }
+      const picked = shuffled.slice(0, 12);
+      for (const item of picked) {
+        const src = item.customThumbnailUrl
+          || (item.driveFileId
+            ? `/api/stream/preview?drive=${encodeURIComponent(item.driveFileId)}&size=1600`
+            : (item.previewUrl || item.thumbnailUrl || item.url));
+        if (src) slideUrls.push(src);
+      }
+    }
+
+    this._activeHeroSlideUrls = slideUrls;
+    const firstSlide = slideUrls[0] || '';
+    const secondSlide = slideUrls[1] || firstSlide;
+
+    let crumbHtml = '';
+    if (currentFolder && (!scopedFolder || currentFolder.id !== scopedFolder.id)) {
+      const rootLabel = scopedFolder ? (scopedFolder.customTitle || scopedFolder.name) : (proj.customTitle || proj.name);
+      crumbHtml = `
+        <div class="mosaic-hero-breadcrumb">
+          <a class="gallery-crumb-link mosaic-crumb-back" data-folder-id="root" title="Voltar para ${this.escapeHtml(rootLabel)}">
+            &larr; ${this.escapeHtml(rootLabel)}
+          </a>
+          ${breadcrumbTrail.length > 1 ? breadcrumbTrail.slice(0, -1).map(c => `
+            <span class="mosaic-crumb-sep">/</span>
+            <a class="gallery-crumb-link mosaic-crumb-back" data-folder-id="${c.id}">${this.escapeHtml(c.customTitle || c.name)}</a>
+          `).join('') : ''}
+        </div>
+      `;
+    }
+
+    return `
+      <section class="mosaic-editorial-hero" id="mosaicEditorialHero">
+        <div class="mosaic-hero-slideshow" id="mosaicHeroSlideshow" aria-hidden="true">
+          ${firstSlide ? `
+            <div class="mosaic-hero-slide is-visible" id="mosaicHeroSlideA" style="background-image: url('${firstSlide.replace(/'/g, "\\'")}');"></div>
+            <div class="mosaic-hero-slide" id="mosaicHeroSlideB" style="background-image: url('${secondSlide.replace(/'/g, "\\'")}');"></div>
+          ` : ''}
+        </div>
+        <div class="mosaic-hero-fade-overlay" aria-hidden="true"></div>
+        <div class="mosaic-hero-content">
+          ${crumbHtml}
+          ${cust.customLogoUrl ? `
+            <div class="mosaic-hero-logo-wrap">
+              <img class="mosaic-hero-logo" src="${this.escapeHtml(cust.customLogoUrl)}" alt="Logo" />
+            </div>
+          ` : ''}
+          <h1 class="mosaic-hero-title">${this.escapeHtml(heroTitle)}</h1>
+          <div class="mosaic-hero-accent-line" aria-hidden="true"></div>
+        </div>
+      </section>
+    `;
+  }
+
+  initMosaicHeroSlideshow(container) {
+    if (this._heroSlideshowTimer) {
+      clearInterval(this._heroSlideshowTimer);
+      this._heroSlideshowTimer = null;
+    }
+    const urls = this._activeHeroSlideUrls || [];
+    if (urls.length <= 1) return;
+
+    const slideA = (container || document).querySelector('#mosaicHeroSlideA');
+    const slideB = (container || document).querySelector('#mosaicHeroSlideB');
+    if (!slideA || !slideB) return;
+
+    let currentIdx = 0;
+    let showingA = true;
+
+    this._heroSlideshowTimer = setInterval(() => {
+      if (!document.body.contains(slideA)) {
+        clearInterval(this._heroSlideshowTimer);
+        this._heroSlideshowTimer = null;
+        return;
+      }
+      const nextIdx = (currentIdx + 1) % urls.length;
+      const nextUrl = urls[nextIdx];
+      const preloader = new Image();
+      preloader.onload = () => {
+        if (!document.body.contains(slideA)) return;
+        const incoming = showingA ? slideB : slideA;
+        const outgoing = showingA ? slideA : slideB;
+        incoming.style.backgroundImage = `url('${nextUrl.replace(/'/g, "\\'")}')`;
+        incoming.classList.add('is-visible');
+        outgoing.classList.remove('is-visible');
+        showingA = !showingA;
+        currentIdx = nextIdx;
+      };
+      preloader.src = nextUrl;
+    }, 5200);
+  }
+
+  buildMosaicFoldersBarHtml(subfolders, proj) {
+    if (!subfolders || subfolders.length === 0) return '';
+    const canAdminReorder = !this.isClientMode && !this.isSelectionMode;
+
+    return `
+      <nav class="mosaic-folders-bar" id="mosaicFoldersBar" aria-label="Pastas da galeria">
+        <div class="mosaic-folders-track">
+          ${subfolders.map(sub => {
+            const isSubProtected = this.isFolderPasswordProtected(sub, proj);
+            const isSubLocked = this.isFolderLockedForClient(sub, proj);
+            const isFolderSelected = this.isSelectionMode && this.selectedFolderIds && this.selectedFolderIds.has(sub.id);
+            const descSet = this.getDescendantFolderIds(proj, sub.id);
+            descSet.add(sub.id);
+            const mediaCount = (proj.videos || []).filter(v => descSet.has(v.driveFolderId || v.folderId) && this.isMosaicVisualItem(v)).length;
+
+            return `
+              <div class="subfolder-card mosaic-folder-item ${isFolderSelected ? 'selected-for-batch' : ''}"
+                   data-folder-id="${sub.id}"
+                   ${canAdminReorder ? 'draggable="true"' : ''}
+                   title="${this.escapeHtml(sub.customTitle || sub.name)}">
+                ${this.isSelectionMode ? `
+                  <span class="subfolder-checkbox-container mosaic-folder-cb ${isFolderSelected ? 'checked' : ''}" data-folder-id="${sub.id}">
+                    ${isFolderSelected ? '✓' : ''}
+                  </span>
+                ` : ''}
+                <span class="mosaic-folder-label">${this.escapeHtml(sub.customTitle || sub.name)}</span>
+                ${isSubProtected ? `
+                  <span class="mosaic-folder-lock" title="${isSubLocked ? 'Protegida por senha' : 'Pasta com senha'}">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
+                  </span>
+                ` : (!isSubLocked && mediaCount > 0 ? `<span class="mosaic-folder-count">${mediaCount}</span>` : '')}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </nav>
+    `;
+  }
+
+  buildMosaicOtherFilesHtml(otherItems) {
+    if (!otherItems || otherItems.length === 0) return '';
+    return `
+      <section class="mosaic-other-files-section" id="mosaicOtherFilesSection">
+        <div class="mosaic-other-files-header">
+          <h2 class="mosaic-other-files-title">Outros Arquivos</h2>
+          <span class="mosaic-other-files-line" aria-hidden="true"></span>
+        </div>
+        <div class="mosaic-other-files-list">
+          ${otherItems.map(item => {
+            const isSelected = this.isSelectionMode && this.selectedMediaIds && this.selectedMediaIds.has(item.id);
+            const isLockedClient = this.isVideoLockedForClient(item, this.selectedProject);
+            const rawExt = (this.getFileExtension(item) || item.extension || '').replace(/^\./, '').toUpperCase() || 'ARQ';
+            const sizeStr = this.formatFileSize(item.size) || (item.sizeBytes ? this.formatBytes(item.sizeBytes) : '');
+            const cleanName = item.fileName || this.getDisplayTitle(item);
+
+            return `
+              <div class="video-card mosaic-other-file-row ${isSelected ? 'selected-for-batch' : ''} ${isLockedClient ? 'locked-media-card' : ''}"
+                   data-video-id="${item.id}"
+                   data-type="${this.getItemType(item)}">
+                ${this.isSelectionMode ? `
+                  <div class="media-checkbox-container mosaic-other-cb ${isSelected ? 'checked' : ''}" data-id="${item.id}">
+                    ${isSelected ? `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>` : ''}
+                  </div>
+                ` : ''}
+                <span class="mosaic-other-file-icon" aria-hidden="true">
+                  ${isLockedClient ? `
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2z"/></svg>
+                  ` : `
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                      <polyline points="14 2 14 8 20 8"></polyline>
+                    </svg>
+                  `}
+                </span>
+                <span class="mosaic-other-file-name" title="${this.escapeHtml(cleanName)}">${this.escapeHtml(cleanName)}</span>
+                <span class="mosaic-other-file-meta">
+                  ${sizeStr ? `<span class="mosaic-other-file-size">${this.escapeHtml(sizeStr)}</span>` : ''}
+                  <span class="mosaic-other-file-ext">${this.escapeHtml(rawExt)}</span>
+                </span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  formatBytes(bytes) {
+    const b = Number(bytes) || 0;
+    if (b <= 0) return '0 B';
+    if (b >= 1073741824) return `${(b / 1073741824).toFixed(2)} GB`;
+    if (b >= 1048576) return `${(b / 1048576).toFixed(1)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${b} B`;
   }
 
   reflowClientPhotoMosaic(container) {
@@ -1980,19 +2326,22 @@ class EntregaApp {
     }
     if (items.length === 0) return;
 
-    const width = mosaicEl.clientWidth || 0;
+    const rect = mosaicEl.getBoundingClientRect();
+    const width = (rect && rect.width > 0) ? rect.width : (mosaicEl.clientWidth || 0);
     const rows = this.partitionPhotoMosaicRows(items, width);
 
     const frag = document.createDocumentFragment();
     for (const row of rows) {
       const rowDiv = document.createElement('div');
       rowDiv.className = 'photo-mosaic-row';
+      rowDiv.style.height = `${row.rowHeightPx.toFixed(2)}px`;
       for (const { item, ratio } of row.entries) {
         const tile = tileMap.get(item.id);
         if (tile) {
           const rStr = ratio.toFixed(4);
           tile.style.flex = `${rStr} 1 0px`;
-          tile.style.aspectRatio = rStr;
+          tile.style.height = '100%';
+          tile.style.removeProperty('aspect-ratio');
           tile.setAttribute('data-ratio', rStr);
           rowDiv.appendChild(tile);
         }
@@ -2002,6 +2351,7 @@ class EntregaApp {
         spacer.className = 'photo-mosaic-spacer';
         spacer.setAttribute('aria-hidden', 'true');
         spacer.style.flex = `${row.spacerGrow.toFixed(4)} 1 0px`;
+        spacer.style.height = '100%';
         rowDiv.appendChild(spacer);
       }
       frag.appendChild(rowDiv);
@@ -2012,6 +2362,10 @@ class EntregaApp {
   }
 
   cleanupMosaicListeners() {
+    if (this._mosaicResizeObserver) {
+      try { this._mosaicResizeObserver.disconnect(); } catch (e) {}
+      this._mosaicResizeObserver = null;
+    }
     if (this._mosaicResizeHandler) {
       window.removeEventListener('resize', this._mosaicResizeHandler);
       this._mosaicResizeHandler = null;
@@ -2023,6 +2377,10 @@ class EntregaApp {
     if (this._mosaicReflowRaf) {
       cancelAnimationFrame(this._mosaicReflowRaf);
       this._mosaicReflowRaf = null;
+    }
+    if (this._heroSlideshowTimer) {
+      clearInterval(this._heroSlideshowTimer);
+      this._heroSlideshowTimer = null;
     }
   }
 
@@ -2721,10 +3079,15 @@ class EntregaApp {
       }
     }
 
-    // 2. Verificação de shortCode direto na rota atual (navegação local ou popstate)
+    // 2. Verificação de shortCode ou customUrl direto na rota atual (navegação local ou popstate)
     if (candidateCode && this.data && Array.isArray(this.data.projects)) {
       for (const proj of this.data.projects) {
-        if ((proj.shortCode && proj.shortCode.toLowerCase() === candidateCode) || (proj.slug && proj.slug.toLowerCase() === candidateCode) || proj.id === rawCandidate) {
+        if (
+          (proj.customUrl && proj.customUrl.toLowerCase() === candidateCode) ||
+          (proj.shortCode && proj.shortCode.toLowerCase() === candidateCode) ||
+          (proj.slug && proj.slug.toLowerCase() === candidateCode) ||
+          proj.id === rawCandidate
+        ) {
           this.selectedProject = proj;
           this.isClientMode = true;
           this.scopedFolderId = null;
@@ -2735,7 +3098,11 @@ class EntregaApp {
           this.render();
           return;
         }
-        const matchedFolder = (proj.folders || []).find(f => (f.shortCode && f.shortCode.toLowerCase() === candidateCode) || f.id === rawCandidate);
+        const matchedFolder = (proj.folders || []).find(f =>
+          (f.customUrl && f.customUrl.toLowerCase() === candidateCode) ||
+          (f.shortCode && f.shortCode.toLowerCase() === candidateCode) ||
+          f.id === rawCandidate
+        );
         if (matchedFolder) {
           this.selectedProject = proj;
           this.isClientMode = true;
@@ -3239,16 +3606,31 @@ class EntregaApp {
 
     const rowPhotoMosaic = document.getElementById('rowEditFolderPhotoMosaic');
     const checkPhotoMosaic = document.getElementById('editFolderPhotoMosaic');
-    const onlyPhotosInFolder = this.folderHasOnlyPhotos(folder, proj);
     if (rowPhotoMosaic) {
-      rowPhotoMosaic.style.display = onlyPhotosInFolder ? 'flex' : 'none';
+      rowPhotoMosaic.style.display = 'flex';
     }
     if (checkPhotoMosaic) {
       const isMosaic = (folder.photoMosaic !== undefined && folder.photoMosaic !== null)
         ? Boolean(folder.photoMosaic)
         : this.isPhotoMosaicEnabledForFolder(folder, proj);
-      checkPhotoMosaic.checked = onlyPhotosInFolder ? isMosaic : false;
+      checkPhotoMosaic.checked = isMosaic;
     }
+
+    this._folderCustomizeDraft = {
+      customTitle: folder.customTitle || '',
+      customLogoUrl: folder.customLogoUrl || '',
+      customLogoBase64: null,
+      removeCustomLogo: false,
+      customTheme: folder.customTheme || (proj && proj.customTheme) || 'dark',
+      allowClientViewSwitch: typeof folder.allowClientViewSwitch === 'boolean'
+        ? folder.allowClientViewSwitch
+        : Boolean(proj && proj.allowClientViewSwitch),
+      showPageHeader: typeof folder.showPageHeader === 'boolean'
+        ? folder.showPageHeader
+        : (proj ? proj.showPageHeader !== false : true),
+      customUrl: folder.customUrl || ''
+    };
+    this.updateCustomizeTriggerState('btnCustomizeEditFolder', this._folderCustomizeDraft);
 
     modal.classList.add('open');
   }
@@ -3516,7 +3898,8 @@ class EntregaApp {
     if (this.currentView === 'client_player' && this.selectedVideo) {
       document.title = this.getDisplayTitle(this.selectedVideo);
     } else if (this.selectedProject) {
-      document.title = this.selectedProject.name;
+      const cust = this.getEffectiveCustomization(this.selectedProject);
+      document.title = (this.isClientMode && cust.displayHeroTitle) ? cust.displayHeroTitle : this.selectedProject.name;
     } else {
       document.title = defaultAppTitle;
     }
@@ -3525,6 +3908,26 @@ class EntregaApp {
   renderHeader() {
     const brandElement = document.getElementById('headerBrand');
     const headerRight = document.getElementById('headerRight');
+    const appHeader = document.querySelector('.app-header');
+
+    if (this.isClientMode && this.selectedProject) {
+      const cust = this.getEffectiveCustomization(this.selectedProject);
+      const effectiveTheme = cust.customTheme || 'dark';
+      document.documentElement.setAttribute('data-theme', effectiveTheme);
+      document.body.setAttribute('data-client-custom-theme', effectiveTheme);
+      document.body.classList.toggle('client-hide-page-header', !cust.showPageHeader);
+      document.body.classList.toggle('client-editorial-mosaic-mode', Boolean(cust.mosaicEnabled));
+      if (appHeader) {
+        appHeader.style.display = cust.showPageHeader ? '' : 'none';
+      }
+    } else {
+      document.body.removeAttribute('data-client-custom-theme');
+      document.body.classList.remove('client-hide-page-header');
+      document.body.classList.remove('client-editorial-mosaic-mode');
+      if (appHeader) {
+        appHeader.style.display = '';
+      }
+    }
 
     if (!headerRight || !brandElement) return;
 
@@ -5870,11 +6273,22 @@ class EntregaApp {
 
     const gData = this.getGalleryData();
     if (!gData) return;
-    const { proj, folders, currentFolder, breadcrumbTrail, targetFolderForCopy, copyCode, clientUrl, customDisplayUrl, currentLocationFolderId, scopedFolder, currentLocationName, searchPlaceholder, hasMultipleTypes, allItems, videoCount, imageCount, audioCount, pdfCount, fileCount, filteredItems, showCopyLinkBtn } = gData;
+    const { proj, folders, currentFolder, breadcrumbTrail, targetFolderForCopy, copyCode, clientUrl, customDisplayUrl, currentLocationFolderId, scopedFolder, currentLocationName, searchPlaceholder, hasMultipleTypes, allItems, videoCount, imageCount, audioCount, pdfCount, fileCount, filteredItems, showCopyLinkBtn, isClientMosaic, effectiveCust } = gData;
+
+    const showEditorialHero = Boolean(isClientMosaic);
+    const showViewModeSwitcher = !this.isClientMode
+      || (effectiveCust && effectiveCust.mosaicEnabled && effectiveCust.allowClientViewSwitch)
+      || (effectiveCust && !effectiveCust.mosaicEnabled);
+    const showMosaicToggleBtn = !this.isClientMode || Boolean(effectiveCust && effectiveCust.mosaicEnabled && effectiveCust.allowClientViewSwitch);
+
+    container.classList.toggle('is-mosaic-editorial-container', showEditorialHero);
 
     container.innerHTML = `
+      ${showEditorialHero ? this.buildMosaicHeroHeaderHtml(gData) : ''}
+
       <!-- Header Row with Link & Edit Icons -->
-      <div class="content-header-row gallery-title-header-row">
+      ${(!showEditorialHero || !this.isClientMode) ? `
+      <div class="content-header-row gallery-title-header-row ${showEditorialHero ? 'author-mosaic-admin-bar' : ''}">
         <div class="project-title-wrapper">
           ${showCopyLinkBtn ? `
             <button class="icon-action-btn" id="btnCopyLink" title="Copiar link de entrega${targetFolderForCopy ? ` da pasta "${targetFolderForCopy.name}"` : ''}: .../${copyCode}">
@@ -5908,10 +6322,16 @@ class EntregaApp {
           })()}
         </div>
       </div>
+      ` : ''}
 
       <!-- Gallery Toolbar Section: Search on Left, Action Buttons on Right -->
-      <div class="gallery-toolbar-section">
+      <div class="gallery-toolbar-section ${showEditorialHero ? 'mosaic-editorial-toolbar' : ''}">
         <div class="gallery-toolbar-left">
+          ${(showEditorialHero && this.isClientMode && showCopyLinkBtn) ? `
+            <button class="icon-action-btn mosaic-copy-link-btn" id="btnCopyLink" title="Copiar link: .../${copyCode}">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+            </button>
+          ` : ''}
           <!-- Barra de Pesquisa no Local Aberto -->
           <div class="gallery-header-search-box">
             <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -6025,10 +6445,20 @@ class EntregaApp {
             </div>
           ` : ''}
 
-          <!-- Toggle de Visualização: Galeria vs Colunas (macOS Style) -->
-          ${!gData.isClientMosaic ? `
+          <!-- Toggle de Visualização: Mosaico / Galeria / Colunas -->
+          ${showViewModeSwitcher ? `
             <div class="view-mode-toggle-group" role="group" aria-label="Modo de visualização">
-              <button class="view-mode-btn ${this.galleryViewMode !== 'columns' ? 'active' : ''}" 
+              ${showMosaicToggleBtn ? `
+                <button class="view-mode-btn ${this.galleryViewMode === 'mosaic' ? 'active' : ''}" 
+                        id="btnViewModeMosaic" 
+                        type="button" 
+                        title="Visualização em Mosaico">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M3 3h10v7H3V3zm12 0h6v11h-6V3zM3 12h6v9H3v-9zm8 0h4v9h-4v-9zm6 4h4v5h-4v-5z"/>
+                  </svg>
+                </button>
+              ` : ''}
+              <button class="view-mode-btn ${this.galleryViewMode === 'grid' ? 'active' : ''}" 
                       id="btnViewModeGrid" 
                       type="button" 
                       title="Visualização em Galeria (Grade)">
@@ -6303,13 +6733,20 @@ class EntregaApp {
       });
     }
 
-    // Toggle View Mode (Galeria vs Colunas macOS)
+    // Toggle View Mode (Mosaico vs Galeria vs Colunas macOS)
+    document.getElementById('btnViewModeMosaic')?.addEventListener('click', () => {
+      this.setGalleryViewMode('mosaic');
+      this.renderGalleryView(container);
+    });
+
     document.getElementById('btnViewModeGrid')?.addEventListener('click', () => {
       this.setGalleryViewMode('grid');
+      if (!this.isClientMode) this.renderGalleryView(container);
     });
 
     document.getElementById('btnViewModeColumns')?.addEventListener('click', () => {
       this.setGalleryViewMode('columns');
+      if (!this.isClientMode) this.renderGalleryView(container);
     });
 
     // Selection Mode Toggle
@@ -6468,23 +6905,31 @@ class EntregaApp {
     }
 
     const targetFolderForCopy = currentFolder || (this.scopedFolderId ? folders.find(f => f.id === this.scopedFolderId) : null);
-    const copyCode = targetFolderForCopy ? (targetFolderForCopy.shortCode || targetFolderForCopy.id) : (proj.shortCode || proj.slug);
+    const copyCode = targetFolderForCopy
+      ? (targetFolderForCopy.customUrl || targetFolderForCopy.shortCode || targetFolderForCopy.id)
+      : (proj.customUrl || proj.shortCode || proj.slug);
     const clientUrl = `${window.location.origin}/${copyCode}`;
     const customDisplayUrl = `https://${this.data?.settings?.baseDomain || 'giffu.com.br'}/${copyCode}`;
 
     // Current open location definition
     const currentLocationFolderId = currentFolder ? currentFolder.id : (this.isClientMode && this.scopedFolderId ? this.scopedFolderId : null);
     const scopedFolder = (this.isClientMode && this.scopedFolderId) ? (folders.find(f => f.id === this.scopedFolderId) || null) : null;
-    const currentLocationName = currentFolder ? currentFolder.name : (scopedFolder ? scopedFolder.name : proj.name);
-    const searchPlaceholder = currentFolder ? `Buscar em "${currentFolder.name}"...` : (scopedFolder ? `Buscar em "${scopedFolder.name}"...` : 'Buscar neste diretório...');
+    const effectiveCust = this.getEffectiveCustomization(proj, currentFolder || scopedFolder || null);
+    const currentLocationName = currentFolder
+      ? (currentFolder.customTitle || currentFolder.name)
+      : (scopedFolder ? (scopedFolder.customTitle || scopedFolder.name) : (proj.customTitle || proj.name));
+    const searchPlaceholder = currentFolder ? `Buscar em "${currentLocationName}"...` : (scopedFolder ? `Buscar em "${currentLocationName}"...` : 'Buscar neste diretório...');
 
     const rawGallerySearch = (this.gallerySearchQuery || '').trim();
     const isSearching = rawGallerySearch.length > 0;
+    const isClientMosaic = this.isClientPhotoMosaicActive(proj, currentFolder || scopedFolder || null);
 
     const openLocationDescendants = currentLocationFolderId ? this.getDescendantFolderIds(proj, currentLocationFolderId) : null;
 
     let subfoldersAtLevel = [];
     let allItems = [];
+    let mosaicShowSubfolders = true;
+    let mosaicAggregateFromFolders = false;
 
     if (!isSearching) {
       subfoldersAtLevel = folders.filter(f => {
@@ -6495,7 +6940,7 @@ class EntregaApp {
         }
       });
 
-      allItems = (proj.videos || []).filter(item => {
+      const directItems = (proj.videos || []).filter(item => {
         const itemFolderId = item.driveFolderId || item.folderId;
         if (currentLocationFolderId) {
           return itemFolderId === currentLocationFolderId;
@@ -6503,6 +6948,40 @@ class EntregaApp {
           return !itemFolderId || itemFolderId === proj.driveFolderId;
         }
       });
+
+      if (isClientMosaic) {
+        const directVisual = directItems.filter(v => this.isMosaicVisualItem(v));
+        if (directVisual.length > 0) {
+          // Há conteúdo (fotos/vídeos) fora de pastas direto no Drive -> não exibe a visu das pastas no mosaico
+          mosaicShowSubfolders = false;
+          allItems = directItems;
+        } else if (subfoldersAtLevel.length > 0) {
+          // Sem mídia solta fora das pastas -> pastas aparecem no topo e logo abaixo preview rápido de todas as fotos/vídeos dentro das pastas
+          mosaicShowSubfolders = true;
+          mosaicAggregateFromFolders = true;
+          const orderedSubMedia = [];
+          const seenIds = new Set();
+          for (const sub of subfoldersAtLevel) {
+            if (this.isFolderLockedForClient(sub, proj)) continue;
+            const subDesc = this.getDescendantFolderIds(proj, sub.id);
+            subDesc.add(sub.id);
+            for (const v of (proj.videos || [])) {
+              const fid = v.driveFolderId || v.folderId;
+              if (subDesc.has(fid) && this.isMosaicVisualItem(v) && !seenIds.has(v.id)) {
+                seenIds.add(v.id);
+                orderedSubMedia.push(v);
+              }
+            }
+          }
+          const directNonVisual = directItems.filter(v => !this.isMosaicVisualItem(v));
+          allItems = [...orderedSubMedia, ...directNonVisual];
+        } else {
+          mosaicShowSubfolders = false;
+          allItems = directItems;
+        }
+      } else {
+        allItems = directItems;
+      }
     } else {
       // Searching inside open location (either subfolder, scoped folder, or root of project)
       const candidateFolders = currentLocationFolderId
@@ -6519,6 +6998,8 @@ class EntregaApp {
       subfoldersAtLevel = candidateFolders.filter(f => this.matchesFolderSearch(f, rawGallerySearch));
       allItems = candidateItems.filter(item => this.matchesItemSearch(item, rawGallerySearch));
     }
+
+    const effectiveVisibleSubfolders = (isClientMosaic && !isSearching && !mosaicShowSubfolders) ? [] : subfoldersAtLevel;
 
     const videoCount = allItems.filter(v => this.getItemType(v) === 'video').length;
     const imageCount = allItems.filter(v => this.getItemType(v) === 'image').length;
@@ -6538,20 +7019,19 @@ class EntregaApp {
       return true;
     });
 
-    const totalSelectable = subfoldersAtLevel.length + filteredItems.length;
+    const totalSelectable = effectiveVisibleSubfolders.length + filteredItems.length;
     const selectedFoldersCount = this.selectedFolderIds ? this.selectedFolderIds.size : 0;
     const selectedMediaCount = this.selectedMediaIds ? this.selectedMediaIds.size : 0;
     const selectedCount = selectedFoldersCount + selectedMediaCount;
 
     const isAllSelected = totalSelectable > 0 &&
-      subfoldersAtLevel.every(f => this.selectedFolderIds && this.selectedFolderIds.has(f.id)) &&
+      effectiveVisibleSubfolders.every(f => this.selectedFolderIds && this.selectedFolderIds.has(f.id)) &&
       filteredItems.every(i => this.selectedMediaIds && this.selectedMediaIds.has(i.id));
 
     const isShareAllowed = targetFolderForCopy
       ? this.isShareAllowedForFolder(targetFolderForCopy, proj)
       : (proj.allowShare !== false);
     const showCopyLinkBtn = (!this.isClientMode) || isShareAllowed;
-    const isClientMosaic = this.isClientPhotoMosaicActive(proj, currentFolder || scopedFolder || null);
 
     return {
       proj,
@@ -6568,7 +7048,11 @@ class EntregaApp {
       searchPlaceholder,
       rawGallerySearch,
       isSearching,
-      subfoldersAtLevel,
+      subfoldersAtLevel: effectiveVisibleSubfolders,
+      rawSubfoldersAtLevel: subfoldersAtLevel,
+      mosaicShowSubfolders,
+      mosaicAggregateFromFolders,
+      effectiveCust,
       allItems,
       filteredItems,
       videoCount,
@@ -6730,8 +7214,9 @@ class EntregaApp {
     const isProtected = this.isVideoPasswordProtected(item, this.selectedProject);
     const isLockedClient = this.isVideoLockedForClient(item, this.selectedProject);
 
+    const canAdminReorderCards = !this.isClientMode && !this.isSelectionMode && !isSearching;
     return `
-      <div class="video-card ${isAudio ? 'audio-card' : (isPdf ? 'file-card pdf-card' : (isImage ? 'photo-card' : (isOtherFile ? 'file-card' : '')))} ${isSelected ? 'selected-for-batch' : ''} ${isHighlighted ? 'highlighted-search-item' : ''} ${isLockedClient ? 'locked-media-card' : ''}" data-video-id="${item.id}" data-type="${itemType}">
+      <div class="video-card ${isAudio ? 'audio-card' : (isPdf ? 'file-card pdf-card' : (isImage ? 'photo-card' : (isOtherFile ? 'file-card' : '')))} ${isSelected ? 'selected-for-batch' : ''} ${isHighlighted ? 'highlighted-search-item' : ''} ${isLockedClient ? 'locked-media-card' : ''}" data-video-id="${item.id}" data-type="${itemType}" ${canAdminReorderCards ? 'draggable="true"' : ''}>
         <div class="card-media-wrapper ${aspectClass}">
           ${this.isSelectionMode ? `
             <div class="media-checkbox-container ${isSelected ? 'checked' : ''}" data-id="${item.id}" title="${isSelected ? 'Desmarcar' : 'Selecionar'}">
@@ -6942,75 +7427,79 @@ class EntregaApp {
 
     let subfoldersHtml = '';
     if (subfoldersAtLevel.length > 0) {
-      subfoldersHtml = `
-        <div class="subfolders-section">
-          <div class="subfolders-grid">
-            ${subfoldersAtLevel.map(sub => {
-              const isSubProtected = this.isFolderPasswordProtected(sub, proj);
-              const isSubLocked = this.isFolderLockedForClient(sub, proj);
-              const directFiles = (proj.videos || []).filter(v => (v.driveFolderId || v.folderId) === sub.id).length;
-              const directChildren = folders.filter(f => f.parentId === sub.id).length;
-              let countStr = '';
-              if (isSubLocked) {
-                countStr = 'Protegida por senha';
-              } else if (directChildren > 0 && directFiles > 0) {
-                countStr = `${directChildren} pasta${directChildren > 1 ? 's' : ''} • ${directFiles} arquivo${directFiles > 1 ? 's' : ''}`;
-              } else if (directChildren > 0) {
-                countStr = `${directChildren} pasta${directChildren > 1 ? 's' : ''}`;
-              } else if (directFiles > 0) {
-                countStr = `${directFiles} arquivo${directFiles > 1 ? 's' : ''}`;
-              } else {
-                countStr = 'Vazia';
-              }
-              const isFolderSelected = this.isSelectionMode && this.selectedFolderIds && this.selectedFolderIds.has(sub.id);
-              const unresolvedInSub = this.getUnresolvedCommentsCountForFolder(proj, sub.id);
+      if (gData.isClientMosaic) {
+        subfoldersHtml = this.buildMosaicFoldersBarHtml(subfoldersAtLevel, proj);
+      } else {
+        const canAdminReorderSubs = !this.isClientMode && !this.isSelectionMode && !isSearching;
+        subfoldersHtml = `
+          <div class="subfolders-section">
+            <div class="subfolders-grid">
+              ${subfoldersAtLevel.map(sub => {
+                const isSubProtected = this.isFolderPasswordProtected(sub, proj);
+                const isSubLocked = this.isFolderLockedForClient(sub, proj);
+                const directFiles = (proj.videos || []).filter(v => (v.driveFolderId || v.folderId) === sub.id).length;
+                const directChildren = folders.filter(f => f.parentId === sub.id).length;
+                let countStr = '';
+                if (isSubLocked) {
+                  countStr = 'Protegida por senha';
+                } else if (directChildren > 0 && directFiles > 0) {
+                  countStr = `${directChildren} pasta${directChildren > 1 ? 's' : ''} • ${directFiles} arquivo${directFiles > 1 ? 's' : ''}`;
+                } else if (directChildren > 0) {
+                  countStr = `${directChildren} pasta${directChildren > 1 ? 's' : ''}`;
+                } else if (directFiles > 0) {
+                  countStr = `${directFiles} arquivo${directFiles > 1 ? 's' : ''}`;
+                } else {
+                  countStr = 'Vazia';
+                }
+                const isFolderSelected = this.isSelectionMode && this.selectedFolderIds && this.selectedFolderIds.has(sub.id);
+                const unresolvedInSub = this.getUnresolvedCommentsCountForFolder(proj, sub.id);
+                const subCode = sub.customUrl || sub.shortCode || sub.id;
 
-              return `
-                <div class="subfolder-card ${isFolderSelected ? 'selected-for-batch' : ''}" data-folder-id="${sub.id}" title="${this.isSelectionMode ? (isFolderSelected ? 'Desmarcar pasta ' + sub.name : 'Selecionar pasta ' + sub.name) : 'Abrir pasta ' + sub.name}">
-                  ${this.isSelectionMode ? `
-                    <div class="subfolder-checkbox-container ${isFolderSelected ? 'checked' : ''}" data-folder-id="${sub.id}" title="${isFolderSelected ? 'Desmarcar' : 'Selecionar'}">
-                      ${isFolderSelected ? `
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>
-                      ` : ''}
-                    </div>
-                  ` : ''}
-                  <div class="subfolder-icon-wrap" style="${sub.color ? `color: ${sub.color};` : ''}">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
-                  </div>
-                  <div class="subfolder-info">
-                    <span class="subfolder-name" title="${sub.name}">${sub.name}</span>
-                    <span class="subfolder-count">${countStr}</span>
-                  </div>
-                  <div class="subfolder-actions">
-                    ${isSubProtected ? `
-                      <span class="subfolder-lock-badge" title="${isSubLocked ? 'Pasta protegida por senha (clique para desbloquear)' : 'Pasta protegida por senha'}">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
-                      </span>
-                    ` : ''}
-                    ${unresolvedInSub > 0 ? `
-                      <span class="col-unresolved-badge" title="${unresolvedInSub} comentário${unresolvedInSub > 1 ? 's' : ''} a resolver">${unresolvedInSub}</span>
-                    ` : ''}
-                    <button class="subfolder-copy-btn" data-folder-id="${sub.id}" data-folder-name="${sub.name}" data-short-code="${sub.shortCode || sub.id}" title="Copiar link desta pasta: https://${this.data?.settings?.baseDomain || 'giffu.com.br'}/${sub.shortCode || sub.id}">
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
-                    </button>
-                    ${!this.isSelectionMode ? `
-                      <div class="subfolder-chevron">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                return `
+                  <div class="subfolder-card ${isFolderSelected ? 'selected-for-batch' : ''}" data-folder-id="${sub.id}" ${canAdminReorderSubs ? 'draggable="true"' : ''} title="${this.isSelectionMode ? (isFolderSelected ? 'Desmarcar pasta ' + sub.name : 'Selecionar pasta ' + sub.name) : 'Abrir pasta ' + sub.name}">
+                    ${this.isSelectionMode ? `
+                      <div class="subfolder-checkbox-container ${isFolderSelected ? 'checked' : ''}" data-folder-id="${sub.id}" title="${isFolderSelected ? 'Desmarcar' : 'Selecionar'}">
+                        ${isFolderSelected ? `
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>
+                        ` : ''}
                       </div>
                     ` : ''}
+                    <div class="subfolder-icon-wrap" style="${sub.color ? `color: ${sub.color};` : ''}">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
+                    </div>
+                    <div class="subfolder-info">
+                      <span class="subfolder-name" title="${sub.name}">${sub.name}</span>
+                      <span class="subfolder-count">${countStr}</span>
+                    </div>
+                    <div class="subfolder-actions">
+                      ${isSubProtected ? `
+                        <span class="subfolder-lock-badge" title="${isSubLocked ? 'Pasta protegida por senha (clique para desbloquear)' : 'Pasta protegida por senha'}">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
+                        </span>
+                      ` : ''}
+                      ${unresolvedInSub > 0 ? `
+                        <span class="col-unresolved-badge" title="${unresolvedInSub} comentário${unresolvedInSub > 1 ? 's' : ''} a resolver">${unresolvedInSub}</span>
+                      ` : ''}
+                      <button class="subfolder-copy-btn" data-folder-id="${sub.id}" data-folder-name="${sub.name}" data-short-code="${subCode}" title="Copiar link desta pasta: https://${this.data?.settings?.baseDomain || 'giffu.com.br'}/${subCode}">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+                      </button>
+                      ${!this.isSelectionMode ? `
+                        <div class="subfolder-chevron">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                        </div>
+                      ` : ''}
+                    </div>
                   </div>
-                </div>
-              `;
-            }).join('')}
+                `;
+              }).join('')}
+            </div>
           </div>
-        </div>
-      `;
+        `;
+      }
     }
 
     let itemsGridHtml = '';
     if (allItems.length === 0) {
-      // Se houver subpastas neste nível, NÃO exibe nenhum informativo de vazio!
-      // As pastas por si só já representam conteúdo válido no diretório.
       if (subfoldersAtLevel.length === 0 && !isSearching) {
         itemsGridHtml = `
           <div class="gallery-empty-state">
@@ -7049,7 +7538,12 @@ class EntregaApp {
     } else if (gData.isClientMosaic) {
       const containerEl = document.getElementById('galleryDynamicArea') || document.getElementById('mainContentArea');
       const estWidth = containerEl ? containerEl.clientWidth : 0;
-      itemsGridHtml = this.buildClientPhotoMosaicHtml(filteredItems, estWidth);
+      const visualMosaicItems = filteredItems.filter(v => this.isMosaicVisualItem(v));
+      const otherMosaicFiles = filteredItems.filter(v => !this.isMosaicVisualItem(v));
+      itemsGridHtml = `
+        ${this.buildClientPhotoMosaicHtml(visualMosaicItems, estWidth)}
+        ${this.buildMosaicOtherFilesHtml(otherMosaicFiles)}
+      `;
     } else {
       itemsGridHtml = `
         <div class="video-grid" id="videoGrid">
@@ -7738,9 +8232,25 @@ class EntregaApp {
         items = items.filter(v => activeProjectMatch.matchingVideoIds.has(v.id));
       }
 
-      // Ordenação alfabética
-      subfolders.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' }));
-      items.sort((a, b) => (a.title || a.fileName || '').localeCompare(b.title || b.fileName || '', 'pt-BR', { numeric: true, sensitivity: 'base' }));
+      // Ordenação: preserva a ordem definida pelo administrador (sortOrder) ou alfabética como fallback
+      const hasFolderCustomOrder = subfolders.some(s => typeof s.sortOrder === 'number');
+      const hasItemCustomOrder = items.some(v => typeof v.sortOrder === 'number');
+      subfolders.sort((a, b) => {
+        if (hasFolderCustomOrder) {
+          const oa = typeof a.sortOrder === 'number' ? a.sortOrder : 999999;
+          const ob = typeof b.sortOrder === 'number' ? b.sortOrder : 999999;
+          if (oa !== ob) return oa - ob;
+        }
+        return (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' });
+      });
+      items.sort((a, b) => {
+        if (hasItemCustomOrder) {
+          const oa = typeof a.sortOrder === 'number' ? a.sortOrder : 999999;
+          const ob = typeof b.sortOrder === 'number' ? b.sortOrder : 999999;
+          if (oa !== ob) return oa - ob;
+        }
+        return (a.title || a.fileName || '').localeCompare(b.title || b.fileName || '', 'pt-BR', { numeric: true, sensitivity: 'base' });
+      });
 
       // Próxima pasta selecionada na trilha
       const nextActiveFolderId = trailFolderIds[fIdx + 1] || null;
@@ -8048,7 +8558,7 @@ class EntregaApp {
         this.mediaFilter = 'all';
         const subFolderObj = folders.find(f => f.id === targetFid);
         const targetUrl = this.isClientMode 
-          ? `/${(subFolderObj && subFolderObj.shortCode) || proj.shortCode || proj.slug}`
+          ? `/${(subFolderObj && (subFolderObj.customUrl || subFolderObj.shortCode)) || proj.customUrl || proj.shortCode || proj.slug}`
           : `/author?project=${proj.id}&folder=${encodeURIComponent(targetFid)}`;
         window.history.pushState({}, '', targetUrl);
         if (subFolderObj && this.isFolderLockedForClient(subFolderObj, proj)) {
@@ -8171,9 +8681,10 @@ class EntregaApp {
       }
     });
 
-    // Client Photo Mosaic: exact container width reflow, measured aspect ratios & resize listener
+    // Client & Author Mosaic: exact container width reflow via ResizeObserver, universal natural aspect ratio measurement & slideshow
     this.cleanupMosaicListeners();
     if (gData.isClientMosaic) {
+      this.initMosaicHeroSlideshow(container);
       const mosaicEl = container.querySelector('#clientPhotoMosaic');
       if (mosaicEl) {
         if (!this._measuredPhotoRatios) this._measuredPhotoRatios = new Map();
@@ -8185,42 +8696,75 @@ class EntregaApp {
           });
         };
 
-        // Refina proporções reais caso alguma foto não possuísse dimensões nos metadados do Drive/Cloud
+        // Reflow imediato pós-montagem usando a largura real renderizada do container
+        scheduleReflow();
+
+        const videosMap = new Map((proj.videos || []).map(v => [v.id, v]));
+
+        // Verifica SEMPRE a proporção real da imagem carregada (inclusive com rotação EXIF), sem pular itens com data-has-dims="1"
         mosaicEl.querySelectorAll('.mosaic-photo-tile').forEach(tile => {
           const img = tile.querySelector('.mosaic-photo-img');
           if (!img) return;
           const vidId = tile.getAttribute('data-video-id');
+          const itemObj = videosMap.get(vidId);
+          const isVideoTile = tile.getAttribute('data-type') === 'video';
+
           const applyNaturalRatio = () => {
             if (!img.naturalWidth || !img.naturalHeight || !vidId) return;
+            // Para vídeos que já possuem width/height confiáveis de videoMediaMetadata, evita distorção caso a thumb do Drive tenha barras
+            if (isVideoTile && itemObj && Number(itemObj.width) > 0 && Number(itemObj.height) > 0) {
+              const metaRatio = Math.min(3.2, Math.max(0.35, Number(itemObj.width) / Number(itemObj.height)));
+              this._measuredPhotoRatios.set(vidId, metaRatio);
+              return;
+            }
             const realRatio = Math.min(3.2, Math.max(0.35, img.naturalWidth / img.naturalHeight));
             const prevRatio = parseFloat(tile.getAttribute('data-ratio') || '1.5');
             this._measuredPhotoRatios.set(vidId, realRatio);
-            if (Math.abs(realRatio - prevRatio) > 0.04) {
+            if (Math.abs(realRatio - prevRatio) > 0.02) {
               scheduleReflow();
             }
           };
-          if (img.complete && img.naturalWidth) {
+
+          if (img.complete && img.naturalWidth > 0) {
             applyNaturalRatio();
-          } else if (tile.getAttribute('data-has-dims') !== '1') {
+          } else {
             img.addEventListener('load', applyNaturalRatio, { once: true });
           }
         });
 
-        let lastWidth = mosaicEl.clientWidth || 0;
-        this._mosaicResizeHandler = () => {
-          if (this._mosaicResizeTimer) clearTimeout(this._mosaicResizeTimer);
-          this._mosaicResizeTimer = setTimeout(() => {
-            const curEl = container.querySelector('#clientPhotoMosaic');
-            if (!curEl) return;
-            const curW = curEl.clientWidth || 0;
-            if (Math.abs(curW - lastWidth) > 12) {
-              lastWidth = curW;
-              this.reflowClientPhotoMosaic(container);
+        let lastWidth = mosaicEl.getBoundingClientRect().width || mosaicEl.clientWidth || 0;
+        if (typeof ResizeObserver !== 'undefined') {
+          this._mosaicResizeObserver = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+              const curW = entry.contentRect ? entry.contentRect.width : (mosaicEl.clientWidth || 0);
+              if (curW > 0 && Math.abs(curW - lastWidth) > 2) {
+                lastWidth = curW;
+                scheduleReflow();
+              }
             }
-          }, 90);
-        };
-        window.addEventListener('resize', this._mosaicResizeHandler, { passive: true });
+          });
+          this._mosaicResizeObserver.observe(mosaicEl);
+        } else {
+          this._mosaicResizeHandler = () => {
+            if (this._mosaicResizeTimer) clearTimeout(this._mosaicResizeTimer);
+            this._mosaicResizeTimer = setTimeout(() => {
+              const curEl = container.querySelector('#clientPhotoMosaic');
+              if (!curEl) return;
+              const curW = curEl.clientWidth || 0;
+              if (Math.abs(curW - lastWidth) > 4) {
+                lastWidth = curW;
+                this.reflowClientPhotoMosaic(container);
+              }
+            }, 60);
+          };
+          window.addEventListener('resize', this._mosaicResizeHandler, { passive: true });
+        }
       }
+    }
+
+    // Reordenação por arrastar e soltar no modo Administrador (fotos, vídeos e pastas)
+    if (!this.isClientMode && !this.isSelectionMode && !gData.isSearching) {
+      this.bindAdminGalleryReorderEvents(container, gData);
     }
 
     // macOS Columns Navigation Events & Keyboard Listeners
@@ -8243,6 +8787,394 @@ class EntregaApp {
         }
         container.querySelector(`.video-card[data-video-id="${targetId}"]`)?.classList.remove('highlighted-search-item');
       }, 4200);
+    }
+  }
+
+  bindAdminGalleryReorderEvents(container, gData) {
+    const { proj } = gData;
+    if (!proj || this.isClientMode || this.isSelectionMode) return;
+
+    // 1. Reordenação de fotos e vídeos (tanto no mosaico quanto na grade padrão)
+    let draggedVidId = null;
+    const mediaCards = Array.from(container.querySelectorAll('.mosaic-photo-tile[draggable="true"], #videoGrid .video-card[draggable="true"]'));
+
+    const clearMediaDropIndicators = () => {
+      container.querySelectorAll('.reorder-drop-before, .reorder-drop-after, .is-reorder-dragging').forEach(el => {
+        el.classList.remove('reorder-drop-before', 'reorder-drop-after', 'is-reorder-dragging');
+      });
+    };
+
+    mediaCards.forEach(card => {
+      card.addEventListener('dragstart', (e) => {
+        draggedVidId = card.getAttribute('data-video-id');
+        if (!draggedVidId) return;
+        card.classList.add('is-reorder-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/plain', draggedVidId); } catch (_) {}
+        }
+      });
+
+      card.addEventListener('dragend', () => {
+        draggedVidId = null;
+        clearMediaDropIndicators();
+      });
+
+      card.addEventListener('dragover', (e) => {
+        if (!draggedVidId) return;
+        const overId = card.getAttribute('data-video-id');
+        if (!overId || overId === draggedVidId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        const rect = card.getBoundingClientRect();
+        const isAfter = (e.clientX - rect.left) > rect.width / 2;
+        card.classList.toggle('reorder-drop-before', !isAfter);
+        card.classList.toggle('reorder-drop-after', isAfter);
+      });
+
+      card.addEventListener('dragleave', () => {
+        card.classList.remove('reorder-drop-before', 'reorder-drop-after');
+      });
+
+      card.addEventListener('drop', async (e) => {
+        if (!draggedVidId) return;
+        const targetId = card.getAttribute('data-video-id');
+        if (!targetId || targetId === draggedVidId) {
+          clearMediaDropIndicators();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+
+        const rect = card.getBoundingClientRect();
+        const insertAfter = (e.clientX - rect.left) > rect.width / 2;
+        clearMediaDropIndicators();
+
+        const currentDomIds = Array.from(container.querySelectorAll('.mosaic-photo-tile[data-video-id], #videoGrid .video-card[data-video-id]'))
+          .map(el => el.getAttribute('data-video-id'))
+          .filter(Boolean);
+
+        const fromIdx = currentDomIds.indexOf(draggedVidId);
+        if (fromIdx === -1) return;
+        currentDomIds.splice(fromIdx, 1);
+        let toIdx = currentDomIds.indexOf(targetId);
+        if (toIdx === -1) return;
+        if (insertAfter) toIdx += 1;
+        currentDomIds.splice(toIdx, 0, draggedVidId);
+
+        // Aplica imediatamente na memória de proj.videos
+        const orderMap = new Map(currentDomIds.map((id, i) => [id, i]));
+        const slotIndices = [];
+        const matchedVids = [];
+        (proj.videos || []).forEach((v, idx) => {
+          if (orderMap.has(v.id)) {
+            slotIndices.push(idx);
+            matchedVids.push(v);
+          }
+        });
+        matchedVids.sort((a, b) => orderMap.get(a.id) - orderMap.get(b.id));
+        slotIndices.forEach((slotIdx, i) => {
+          proj.videos[slotIdx] = matchedVids[i];
+        });
+        (proj.videos || []).forEach((v, idx) => { v.sortOrder = idx; });
+
+        draggedVidId = null;
+        this.renderGalleryView(container);
+
+        try {
+          await window.API.reorderProjectItems(proj.id, { videoIds: currentDomIds });
+          window.showToast('Ordem dos arquivos atualizada');
+        } catch (err) {
+          window.showToast('Erro ao salvar nova ordem');
+        }
+      });
+    });
+
+    // 2. Reordenação de pastas
+    let draggedFolderId = null;
+    const folderCards = Array.from(container.querySelectorAll('.subfolder-card[draggable="true"]'));
+
+    folderCards.forEach(fCard => {
+      fCard.addEventListener('dragstart', (e) => {
+        draggedFolderId = fCard.getAttribute('data-folder-id');
+        if (!draggedFolderId) return;
+        fCard.classList.add('is-reorder-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/plain', draggedFolderId); } catch (_) {}
+        }
+      });
+
+      fCard.addEventListener('dragend', () => {
+        draggedFolderId = null;
+        clearMediaDropIndicators();
+      });
+
+      fCard.addEventListener('dragover', (e) => {
+        if (!draggedFolderId) return;
+        const overFid = fCard.getAttribute('data-folder-id');
+        if (!overFid || overFid === draggedFolderId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = fCard.getBoundingClientRect();
+        const isAfter = (e.clientX - rect.left) > rect.width / 2;
+        fCard.classList.toggle('reorder-drop-before', !isAfter);
+        fCard.classList.toggle('reorder-drop-after', isAfter);
+      });
+
+      fCard.addEventListener('dragleave', () => {
+        fCard.classList.remove('reorder-drop-before', 'reorder-drop-after');
+      });
+
+      fCard.addEventListener('drop', async (e) => {
+        if (!draggedFolderId) return;
+        const targetFid = fCard.getAttribute('data-folder-id');
+        if (!targetFid || targetFid === draggedFolderId) {
+          clearMediaDropIndicators();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+
+        const rect = fCard.getBoundingClientRect();
+        const insertAfter = (e.clientX - rect.left) > rect.width / 2;
+        clearMediaDropIndicators();
+
+        const domFolderIds = Array.from(container.querySelectorAll('.subfolder-card[data-folder-id]'))
+          .map(el => el.getAttribute('data-folder-id'))
+          .filter(Boolean);
+
+        const fromIdx = domFolderIds.indexOf(draggedFolderId);
+        if (fromIdx === -1) return;
+        domFolderIds.splice(fromIdx, 1);
+        let toIdx = domFolderIds.indexOf(targetFid);
+        if (toIdx === -1) return;
+        if (insertAfter) toIdx += 1;
+        domFolderIds.splice(toIdx, 0, draggedFolderId);
+
+        const orderMap = new Map(domFolderIds.map((id, i) => [id, i]));
+        const slotIndices = [];
+        const matchedFolders = [];
+        (proj.folders || []).forEach((f, idx) => {
+          if (orderMap.has(f.id)) {
+            slotIndices.push(idx);
+            matchedFolders.push(f);
+          }
+        });
+        matchedFolders.sort((a, b) => orderMap.get(a.id) - orderMap.get(b.id));
+        slotIndices.forEach((slotIdx, i) => {
+          proj.folders[slotIdx] = matchedFolders[i];
+        });
+        (proj.folders || []).forEach((f, idx) => { f.sortOrder = idx; });
+
+        draggedFolderId = null;
+        this.renderGalleryView(container);
+
+        try {
+          await window.API.reorderProjectItems(proj.id, { folderIds: domFolderIds });
+          window.showToast('Ordem das pastas atualizada');
+        } catch (err) {
+          window.showToast('Erro ao salvar ordem das pastas');
+        }
+      });
+    });
+  }
+
+  updateCustomizeTriggerState(btnId, draft) {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    const hasCustom = Boolean(
+      draft && (
+        (draft.customTitle && draft.customTitle.trim()) ||
+        (draft.customUrl && draft.customUrl.trim()) ||
+        draft.customLogoBase64 ||
+        (draft.customLogoUrl && !draft.removeCustomLogo) ||
+        draft.customTheme === 'light' ||
+        draft.allowClientViewSwitch === true ||
+        draft.showPageHeader === false
+      )
+    );
+    btn.classList.toggle('has-active-customization', hasCustom);
+  }
+
+  async validateTransparentPngLogoFile(file) {
+    if (!file) throw new Error('Nenhum arquivo selecionado.');
+    const isPngMime = file.type === 'image/png';
+    const isPngExt = /\.png$/i.test(file.name || '');
+    if (!isPngMime || !isPngExt) {
+      throw new Error('O logo personalizado precisa estar obrigatoriamente em formato PNG.');
+    }
+    if (file.size > 1048576) {
+      throw new Error(`O arquivo possui ${(file.size / (1024 * 1024)).toFixed(2)} MB. O limite máximo é de 1 MB.`);
+    }
+
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Falha ao ler o arquivo PNG.'));
+      reader.readAsDataURL(file);
+    });
+
+    const img = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Não foi possível decodificar a imagem PNG.'));
+      image.src = dataUrl;
+    });
+
+    // Verifica pixel a pixel em canvas se a imagem realmente possui fundo transparente (canal alpha ativo)
+    const sampleW = Math.min(256, Math.max(1, img.naturalWidth));
+    const sampleH = Math.min(256, Math.max(1, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = sampleW;
+    canvas.height = sampleH;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.clearRect(0, 0, sampleW, sampleH);
+    ctx.drawImage(img, 0, 0, sampleW, sampleH);
+    const pixels = ctx.getImageData(0, 0, sampleW, sampleH).data;
+
+    let transparentCount = 0;
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i] < 250) {
+        transparentCount++;
+      }
+    }
+
+    if (transparentCount === 0) {
+      throw new Error('O PNG enviado não possui fundo transparente. Envie um PNG com fundo transparente.');
+    }
+
+    return {
+      dataUrl,
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+      fileName: file.name,
+      sizeBytes: file.size
+    };
+  }
+
+  openCustomizeGalleryModal(contextType) {
+    const modal = document.getElementById('modalCustomizeGallery');
+    if (!modal) return;
+
+    this._activeCustomizeContext = contextType; // 'addProject' | 'editProject' | 'editFolder'
+
+    let sourceDraft = null;
+    let isMosaicChecked = true;
+    let targetLabel = 'Diretório';
+
+    if (contextType === 'addProject') {
+      if (!this._addProjCustomizeDraft) {
+        this._addProjCustomizeDraft = {
+          customTitle: '',
+          customLogoUrl: '',
+          customLogoBase64: null,
+          removeCustomLogo: false,
+          customTheme: 'dark',
+          allowClientViewSwitch: false,
+          showPageHeader: true,
+          customUrl: ''
+        };
+      }
+      sourceDraft = this._addProjCustomizeDraft;
+      isMosaicChecked = Boolean(document.getElementById('newProjPhotoMosaic')?.checked);
+      targetLabel = document.getElementById('newProjName')?.value.trim() || 'Novo Diretório';
+    } else if (contextType === 'editProject') {
+      if (!this._editProjCustomizeDraft && this.editingProject) {
+        const p = this.editingProject;
+        this._editProjCustomizeDraft = {
+          customTitle: p.customTitle || '',
+          customLogoUrl: p.customLogoUrl || '',
+          customLogoBase64: null,
+          removeCustomLogo: false,
+          customTheme: p.customTheme || 'dark',
+          allowClientViewSwitch: Boolean(p.allowClientViewSwitch),
+          showPageHeader: p.showPageHeader !== false,
+          customUrl: p.customUrl || ''
+        };
+      }
+      sourceDraft = this._editProjCustomizeDraft || {};
+      isMosaicChecked = Boolean(document.getElementById('editProjPhotoMosaic')?.checked);
+      targetLabel = document.getElementById('editProjName')?.value.trim() || (this.editingProject?.name || 'Diretório');
+    } else if (contextType === 'editFolder') {
+      sourceDraft = this._folderCustomizeDraft || {};
+      isMosaicChecked = Boolean(document.getElementById('editFolderPhotoMosaic')?.checked);
+      targetLabel = document.getElementById('editFolderName')?.value.trim() || (this.editingFolder?.folder?.name || 'Pasta');
+    }
+
+    this._workingLogoState = {
+      customLogoUrl: sourceDraft.customLogoUrl || '',
+      customLogoBase64: sourceDraft.customLogoBase64 || null,
+      removeCustomLogo: Boolean(sourceDraft.removeCustomLogo),
+      fileName: sourceDraft.logoFileName || 'logo-personalizado.png'
+    };
+
+    const titleModalEl = document.getElementById('titleCustomizeGalleryModal');
+    if (titleModalEl) titleModalEl.textContent = `Customizar — ${targetLabel}`;
+
+    const inputTitle = document.getElementById('inputCustomGalleryTitle');
+    if (inputTitle) inputTitle.value = sourceDraft.customTitle || '';
+
+    const radioDark = document.getElementById('radioCustomThemeDark');
+    const radioLight = document.getElementById('radioCustomThemeLight');
+    if (sourceDraft.customTheme === 'light') {
+      if (radioLight) radioLight.checked = true;
+    } else {
+      if (radioDark) radioDark.checked = true;
+    }
+
+    const rowViewSwitch = document.getElementById('rowCustomAllowViewSwitch');
+    const checkViewSwitch = document.getElementById('checkCustomAllowViewSwitch');
+    if (rowViewSwitch) {
+      rowViewSwitch.style.display = isMosaicChecked ? 'block' : 'none';
+    }
+    if (checkViewSwitch) {
+      checkViewSwitch.checked = Boolean(sourceDraft.allowClientViewSwitch);
+    }
+
+    const checkPageHeader = document.getElementById('checkCustomShowPageHeader');
+    if (checkPageHeader) {
+      checkPageHeader.checked = sourceDraft.showPageHeader !== false;
+    }
+
+    const prefixEl = document.getElementById('customUrlDomainPrefix');
+    if (prefixEl) {
+      const domain = (this.data && this.data.settings && this.data.settings.baseDomain) || window.location.host || 'giffu.com.br';
+      prefixEl.textContent = `${domain}/`;
+    }
+    const inputUrl = document.getElementById('inputCustomGalleryUrl');
+    if (inputUrl) inputUrl.value = sourceDraft.customUrl || '';
+
+    this.refreshCustomizeLogoPreviewUi();
+    const errEl = document.getElementById('customLogoErrorMsg');
+    if (errEl) {
+      errEl.style.display = 'none';
+      errEl.textContent = '';
+    }
+
+    modal.classList.add('open');
+  }
+
+  refreshCustomizeLogoPreviewUi() {
+    const previewWrap = document.getElementById('customLogoPreviewWrap');
+    const emptyWrap = document.getElementById('customLogoEmptyWrap');
+    const previewImg = document.getElementById('customLogoPreviewImg');
+    const fileNameEl = document.getElementById('customLogoFileName');
+    const fileInfoEl = document.getElementById('customLogoFileInfo');
+    const st = this._workingLogoState || {};
+
+    const activeSrc = (!st.removeCustomLogo && (st.customLogoBase64 || st.customLogoUrl)) || '';
+    if (activeSrc) {
+      if (previewImg) previewImg.src = activeSrc;
+      if (fileNameEl) fileNameEl.textContent = st.fileName || 'Logo Personalizado (PNG)';
+      if (fileInfoEl) fileInfoEl.textContent = st.fileInfo || 'PNG • Fundo transparente';
+      if (previewWrap) previewWrap.style.display = 'flex';
+      if (emptyWrap) emptyWrap.style.display = 'none';
+    } else {
+      if (previewImg) previewImg.src = '';
+      if (previewWrap) previewWrap.style.display = 'none';
+      if (emptyWrap) emptyWrap.style.display = 'flex';
     }
   }
 
@@ -10494,35 +11426,132 @@ class EntregaApp {
     return result;
   }
 
-  downloadSingleFile(file) {
+  getItemEstimatedBytes(item) {
+    if (!item) return 0;
+    if (Number(item.sizeBytes) > 0) return Number(item.sizeBytes);
+    const raw = item.size;
+    if (!raw) return 0;
+    if (typeof raw === 'number' && raw > 0) return Math.round(raw);
+    const str = String(raw).trim().replace(',', '.');
+    const m = str.match(/^([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
+    if (!m) return 0;
+    const val = parseFloat(m[1]);
+    if (!Number.isFinite(val) || val <= 0) return 0;
+    const unit = m[2].toUpperCase();
+    const mult = unit === 'TB' ? 1099511627776 : (unit === 'GB' ? 1073741824 : (unit === 'MB' ? 1048576 : (unit === 'KB' ? 1024 : 1)));
+    return Math.round(val * mult);
+  }
+
+  formatSpeedBytesPerSec(bps) {
+    const v = Number(bps) || 0;
+    if (v <= 0) return '0 KB/s';
+    if (v >= 1048576) return `${(v / 1048576).toFixed(1)} MB/s`;
+    if (v >= 1024) return `${Math.round(v / 1024)} KB/s`;
+    return `${Math.round(v)} B/s`;
+  }
+
+  async checkDiskSpaceAvailability(requiredBytes) {
+    const reqB = Math.max(0, Number(requiredBytes) || 0);
+    const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+
+    // 1. Se rodando localmente na mesma máquina, fs.statfsSync informa o espaço real livre exato do volume
+    if (isLocalHost && window.API && typeof window.API.getSystemDiskSpace === 'function') {
+      const sys = await window.API.getSystemDiskSpace();
+      if (sys && sys.supported && Number(sys.freeBytes) > 0) {
+        const safetyMargin = 32 * 1024 * 1024; // 32 MB margem mínima
+        const enough = sys.freeBytes > (reqB + safetyMargin);
+        return {
+          checked: true,
+          enough,
+          freeBytes: sys.freeBytes,
+          requiredBytes: reqB,
+          source: 'system'
+        };
+      }
+    }
+
+    // 2. Navegadores remotos: StorageManager API (navigator.storage.estimate)
+    if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+      try {
+        const est = await navigator.storage.estimate();
+        const quota = Number(est && est.quota) || 0;
+        const usage = Number(est && est.usage) || 0;
+        // Ignora cotas artificiais minúsculas de aba anônima (< 2.2 GB) quando não representam o disco real, exceto se quota > 0 e menor que o arquivo em navegador com cota de disco real
+        if (quota > 2.2 * 1024 * 1024 * 1024) {
+          const freeEst = Math.max(0, quota - usage);
+          const enough = reqB === 0 || freeEst >= reqB;
+          return {
+            checked: true,
+            enough,
+            freeBytes: freeEst,
+            requiredBytes: reqB,
+            source: 'browser'
+          };
+        }
+      } catch (e) {}
+    }
+
+    return {
+      checked: false,
+      enough: true,
+      freeBytes: null,
+      requiredBytes: reqB,
+      source: 'none'
+    };
+  }
+
+  buildItemDownloadFileName(item, fallbackIndex = 1) {
+    const isImg = item.type === 'image';
+    const isArch = item.type === 'archive';
+    const isFl = item.type === 'file';
+    let ext = this.getFileExtension(item) || '';
+    if (ext.startsWith('.')) ext = ext.slice(1);
+    if (!ext) {
+      ext = isImg ? 'jpg' : ((isArch || isFl) ? (item.extension ? item.extension.replace('.', '') : (isArch ? 'zip' : 'bin')) : 'mp4');
+    }
+    let rawName = (item.fileName || item.title || `arquivo_${fallbackIndex}`).trim();
+    // Sanitiza caracteres inválidos em sistemas de arquivos Windows/macOS
+    rawName = rawName.replace(/[<>:"/\\|?*\x00-\x1F]/g, '_');
+    if (ext && !rawName.toLowerCase().endsWith('.' + ext.toLowerCase())) {
+      rawName = `${rawName}.${ext}`;
+    }
+    return rawName;
+  }
+
+  buildItemDownloadStreamUrl(item, proj) {
+    let streamUrl = `${item.url}${item.url.includes('?') ? '&' : '?'}download=1`;
+    const pwd = (this.unlockedPasswords && (
+      this.unlockedPasswords[item.id] ||
+      (item.folderId && this.unlockedPasswords[item.folderId]) ||
+      (item.driveFolderId && this.unlockedPasswords[item.driveFolderId]) ||
+      (proj && (this.unlockedPasswords[proj.id] || this.unlockedPasswords[proj.slug] || (proj.shortCode && this.unlockedPasswords[proj.shortCode])))
+    )) || (proj && typeof proj.password === 'string' ? proj.password : '') || '';
+    if (pwd && !streamUrl.includes('pwd=')) {
+      streamUrl += `&pwd=${encodeURIComponent(pwd)}`;
+    }
+    return streamUrl;
+  }
+
+  async downloadSingleFile(file) {
     if (!file || !file.url) {
       window.showToast('Arquivo indisponível para download', 'error');
       return;
     }
-    let downloadUrl = `${file.url}${file.url.includes('?') ? '&' : '?'}download=1`;
-    const proj = this.selectedProject || (this.data && this.data.projects ? this.data.projects.find(p => (p.videos || []).some(v => v.id === file.id)) : null);
-    const pwd = (this.unlockedPasswords && (
-      this.unlockedPasswords[file.id] ||
-      (file.folderId && this.unlockedPasswords[file.folderId]) ||
-      (file.driveFolderId && this.unlockedPasswords[file.driveFolderId]) ||
-      (proj && (this.unlockedPasswords[proj.id] || this.unlockedPasswords[proj.slug]))
-    )) || (proj && typeof proj.password === 'string' ? proj.password : '') || '';
-    if (pwd && !downloadUrl.includes('pwd=')) {
-      downloadUrl += `&pwd=${encodeURIComponent(pwd)}`;
+    const estBytes = this.getItemEstimatedBytes(file);
+    if (estBytes > 0) {
+      const spaceCheck = await this.checkDiskSpaceAvailability(estBytes);
+      if (spaceCheck.checked && !spaceCheck.enough) {
+        window.showAppAlert(
+          `Espaço em disco insuficiente para baixar este arquivo.\n\nNecessário: ${this.formatBytes(estBytes)}\nDisponível estimado: ${this.formatBytes(spaceCheck.freeBytes)}`,
+          'Espaço Insuficiente'
+        );
+        return;
+      }
     }
 
-    const isImg = file.type === 'image';
-    const isArch = file.type === 'archive';
-    const isFl = file.type === 'file';
-    let ext = this.getFileExtension(file) || '';
-    if (ext.startsWith('.')) ext = ext.slice(1);
-    if (!ext) {
-      ext = isImg ? 'jpg' : ((isArch || isFl) ? (file.extension ? file.extension.replace('.', '') : (isArch ? 'zip' : 'file')) : 'mp4');
-    }
-    let fileName = file.fileName || file.title || 'arquivo';
-    if (!fileName.toLowerCase().endsWith('.' + ext.toLowerCase())) {
-      fileName = `${fileName}.${ext}`;
-    }
+    const proj = this.selectedProject || (this.data && this.data.projects ? this.data.projects.find(p => (p.videos || []).some(v => v.id === file.id)) : null);
+    const downloadUrl = this.buildItemDownloadStreamUrl(file, proj);
+    const fileName = this.buildItemDownloadFileName(file, 1);
 
     const a = document.createElement('a');
     a.href = downloadUrl;
@@ -10533,19 +11562,29 @@ class EntregaApp {
     window.showToast(`Iniciando download de "${fileName}"...`);
   }
 
-  openBatchDownloadModal(proj, allItems, customTarget = null) {
+  cancelActiveSequentialDownload() {
+    if (this._seqDownloadAbortController) {
+      try { this._seqDownloadAbortController.abort(); } catch (e) {}
+      this._seqDownloadAbortController = null;
+    }
+    this._isSeqDownloading = false;
+  }
+
+  async openBatchDownloadModal(proj, allItems, customTarget = null) {
     const modal = document.getElementById('modalBatchDownload');
     if (!modal) return;
 
+    this.cancelActiveSequentialDownload();
+
     let targetItems = [];
-    let displayProjectName = proj.name;
+    let displayProjectName = proj.customTitle || proj.name;
     let modalTitleFolder = null;
     let hasSelection = false;
     let targetFolderId = null;
 
     if (customTarget && customTarget.folder) {
       modalTitleFolder = customTarget.folder;
-      displayProjectName = customTarget.folder.name;
+      displayProjectName = customTarget.folder.customTitle || customTarget.folder.name;
       targetFolderId = customTarget.folder.id;
       const folderSet = this.getDescendantFolderIds(proj, customTarget.folder.id);
       folderSet.add(customTarget.folder.id);
@@ -10562,7 +11601,7 @@ class EntregaApp {
         });
       }
     } else if (customTarget && customTarget.project) {
-      displayProjectName = customTarget.project.name;
+      displayProjectName = customTarget.project.customTitle || customTarget.project.name;
       targetItems = customTarget.project.videos || [];
       if (this.isClientMode && this.scopedFolderId) {
         const allowedFolderIds = this.getDescendantFolderIds(proj, this.scopedFolderId);
@@ -10577,49 +11616,131 @@ class EntregaApp {
       const scopedFolder = isScoped ? (proj.folders || []).find(f => f.id === this.scopedFolderId) : null;
       const currentFolder = this.currentFolderId ? (proj.folders || []).find(f => f.id === this.currentFolderId) : null;
       modalTitleFolder = currentFolder || scopedFolder;
-      displayProjectName = modalTitleFolder ? modalTitleFolder.name : proj.name;
+      displayProjectName = modalTitleFolder ? (modalTitleFolder.customTitle || modalTitleFolder.name) : (proj.customTitle || proj.name);
 
       hasSelection = (this.selectedMediaIds && this.selectedMediaIds.size > 0) || (this.selectedFolderIds && this.selectedFolderIds.size > 0);
       targetItems = this.getSelectedItems(proj, allItems);
       targetFolderId = this.currentFolderId || (this.isClientMode ? this.scopedFolderId : null);
     }
 
+    // Filtra itens bloqueados por senha individual no modo cliente
+    if (this.isClientMode) {
+      targetItems = targetItems.filter(item => !this.isVideoLockedForClient(item, proj));
+    }
+
     if (targetItems.length === 0) {
-      window.showToast(`Nenhum arquivo disponível para download ${modalTitleFolder ? 'nesta pasta' : 'neste diretório'}`);
+      window.showToast(`Nenhum arquivo desbloqueado disponível para download ${modalTitleFolder ? 'nesta pasta' : 'neste diretório'}`);
       return;
     }
 
     const subtitleEl = document.getElementById('batchModalSubtitle');
     if (subtitleEl) subtitleEl.textContent = displayProjectName;
 
-    const infoEl = document.getElementById('batchSelectionInfo');
-    if (infoEl) {
+    let estimatedTotalBytes = targetItems.reduce((acc, it) => acc + this.getItemEstimatedBytes(it), 0);
+
+    const updateSelectionInfoHtml = (bytesTotal) => {
+      const infoEl = document.getElementById('batchSelectionInfo');
+      if (!infoEl) return;
+      const sizeTag = bytesTotal > 0 ? ` • <strong>${this.formatBytes(bytesTotal)}</strong>` : '';
       if (hasSelection) {
         const fCount = this.selectedFolderIds ? this.selectedFolderIds.size : 0;
         const mCount = this.selectedMediaIds ? this.selectedMediaIds.size : 0;
         const parts = [];
         if (fCount > 0) parts.push(`<strong>${fCount} pasta${fCount > 1 ? 's' : ''}</strong>`);
         if (mCount > 0) parts.push(`<strong>${mCount} arquivo${mCount > 1 ? 's' : ''}</strong>`);
-        infoEl.innerHTML = `Preparando download de <strong>${targetItems.length} arquivo${targetItems.length > 1 ? 's' : ''}</strong> (${parts.join(' e ')} selecionad${(fCount + mCount) > 1 ? 'os' : 'o'}).`;
+        infoEl.innerHTML = `Download de <strong>${targetItems.length} arquivo${targetItems.length > 1 ? 's' : ''}</strong> (${parts.join(' e ')} selecionad${(fCount + mCount) > 1 ? 'os' : 'o'})${sizeTag}.`;
       } else {
-        infoEl.innerHTML = `Preparando download de <strong>todos os ${targetItems.length} arquivos</strong> ${modalTitleFolder ? 'desta pasta' : 'deste diretório'}.`;
+        infoEl.innerHTML = `Download de <strong>todos os ${targetItems.length} arquivos</strong> ${modalTitleFolder ? 'desta pasta' : 'deste diretório'}${sizeTag}.`;
       }
-    }
+    };
+    updateSelectionInfoHtml(estimatedTotalBytes);
 
-    // Reset progress area
+    // Restaura estado visual inicial do modal
+    const optionsBox = document.getElementById('batchDownloadOptionsBox');
     const progressEl = document.getElementById('batchDownloadProgress');
     const fillEl = document.getElementById('batchProgressFill');
     const statusEl = document.getElementById('batchProgressStatus');
+    const seqPanel = document.getElementById('seqDownloadPanel');
+    const cancelSeqBtn = document.getElementById('btnCancelSequentialDownload');
+    const diskBanner = document.getElementById('batchDiskSpaceBanner');
+
+    if (optionsBox) optionsBox.style.display = '';
     if (progressEl) progressEl.style.display = 'none';
     if (fillEl) fillEl.style.width = '0%';
     if (statusEl) statusEl.textContent = 'Iniciando...';
+    if (seqPanel) seqPanel.style.display = 'none';
+    if (cancelSeqBtn) {
+      cancelSeqBtn.style.display = 'none';
+      cancelSeqBtn.onclick = () => {
+        this.cancelActiveSequentialDownload();
+        window.showToast('Download cancelado.');
+        if (cancelSeqBtn) cancelSeqBtn.style.display = 'none';
+      };
+    }
+    if (diskBanner) {
+      diskBanner.style.display = 'none';
+      diskBanner.className = 'batch-disk-space-banner';
+    }
 
     modal.classList.add('open');
 
-    // Option 1: .ZIP Download
+    const pwd = (this.unlockedPasswords && (this.unlockedPasswords[proj.id] || this.unlockedPasswords[proj.slug] || (proj.shortCode && this.unlockedPasswords[proj.shortCode])))
+      || (typeof proj.password === 'string' ? proj.password : '')
+      || '';
+
+    // Faz preflight de tamanho e verifica espaço em disco em paralelo
+    let latestDiskCheck = await this.checkDiskSpaceAvailability(estimatedTotalBytes);
+    if (window.API && typeof window.API.downloadPreflight === 'function') {
+      window.API.downloadPreflight(proj.id, targetItems.map(i => i.id), pwd).then(async (pf) => {
+        if (pf && Number(pf.totalBytes) > 0) {
+          const sizeMap = new Map((pf.items || []).map(x => [x.id, Number(x.sizeBytes) || 0]));
+          targetItems.forEach(it => {
+            if (!it.sizeBytes && sizeMap.get(it.id) > 0) {
+              it.sizeBytes = sizeMap.get(it.id);
+            }
+          });
+          estimatedTotalBytes = Number(pf.totalBytes);
+          updateSelectionInfoHtml(estimatedTotalBytes);
+          latestDiskCheck = await this.checkDiskSpaceAvailability(estimatedTotalBytes);
+          renderDiskBanner(latestDiskCheck);
+        }
+      }).catch(() => {});
+    }
+
+    const renderDiskBanner = (chk) => {
+      if (!diskBanner) return;
+      if (chk && chk.checked && !chk.enough) {
+        diskBanner.className = 'batch-disk-space-banner is-insufficient';
+        diskBanner.innerHTML = `
+          <span><strong>Espaço em disco insuficiente:</strong> necessário ${this.formatBytes(chk.requiredBytes)}, disponível ${this.formatBytes(chk.freeBytes)}.</span>
+        `;
+        diskBanner.style.display = 'flex';
+      } else if (chk && chk.checked && chk.freeBytes) {
+        diskBanner.className = 'batch-disk-space-banner is-ok';
+        diskBanner.innerHTML = `
+          <span>Espaço em disco verificado (${this.formatBytes(chk.freeBytes)} livres)</span>
+        `;
+        diskBanner.style.display = 'flex';
+      } else {
+        diskBanner.style.display = 'none';
+      }
+    };
+    renderDiskBanner(latestDiskCheck);
+
+    // Option 1: .ZIP Download (mantém o formato atual + verificação prévia de espaço em disco)
     const btnZip = document.getElementById('btnOptionDownloadZip');
     if (btnZip) {
-      btnZip.onclick = () => {
+      btnZip.onclick = async () => {
+        const spaceCheck = await this.checkDiskSpaceAvailability(estimatedTotalBytes);
+        if (spaceCheck.checked && !spaceCheck.enough) {
+          renderDiskBanner(spaceCheck);
+          window.showAppAlert(
+            `Não há espaço em disco suficiente para baixar os arquivos selecionados.\n\nEspaço necessário: ${this.formatBytes(estimatedTotalBytes)}\nEspaço disponível: ${this.formatBytes(spaceCheck.freeBytes)}`,
+            'Espaço em Disco Insuficiente'
+          );
+          return;
+        }
+
         let zipUrl = `/api/projects/${proj.id}/download-zip`;
         const params = [];
         if (hasSelection) {
@@ -10633,9 +11754,6 @@ class EntregaApp {
         if (targetFolderId) {
           params.push(`folder=${encodeURIComponent(targetFolderId)}`);
         }
-        const pwd = (this.unlockedPasswords && (this.unlockedPasswords[proj.id] || this.unlockedPasswords[proj.slug]))
-          || (typeof proj.password === 'string' ? proj.password : '')
-          || '';
         if (pwd) {
           params.push(`pwd=${encodeURIComponent(pwd)}`);
         }
@@ -10661,90 +11779,82 @@ class EntregaApp {
       };
     }
 
-    // Option 2: Loose Files (direct save to photos on mobile / sequential download on PC/Mac)
+    // Option 2: Arquivos Soltos (seleciona pasta local no computador e faz download online direto um por um com progresso real e velocidade)
     const btnLoose = document.getElementById('btnOptionDownloadLoose');
     if (btnLoose) {
-      btnLoose.onclick = () => {
-        this.downloadLooseFiles(proj, targetItems, modal);
+      btnLoose.onclick = async () => {
+        const spaceCheck = await this.checkDiskSpaceAvailability(estimatedTotalBytes);
+        if (spaceCheck.checked && !spaceCheck.enough) {
+          renderDiskBanner(spaceCheck);
+          window.showAppAlert(
+            `Não há espaço em disco suficiente para baixar os arquivos selecionados.\n\nEspaço necessário: ${this.formatBytes(estimatedTotalBytes)}\nEspaço disponível: ${this.formatBytes(spaceCheck.freeBytes)}`,
+            'Espaço em Disco Insuficiente'
+          );
+          return;
+        }
+        await this.downloadLooseFiles(proj, targetItems, modal, estimatedTotalBytes);
       };
     }
   }
 
-  async downloadLooseFiles(proj, targetItems, modal) {
+  async resolveSubdirectoryHandle(rootDirHandle, relativeFolderPath) {
+    if (!rootDirHandle || !relativeFolderPath) return rootDirHandle;
+    const segments = String(relativeFolderPath)
+      .split('/')
+      .map(s => s.trim().replace(/[<>:"/\\|?*\x00-\x1F]/g, '_'))
+      .filter(Boolean);
+    let curr = rootDirHandle;
+    for (const seg of segments) {
+      curr = await curr.getDirectoryHandle(seg, { create: true });
+    }
+    return curr;
+  }
+
+  async downloadLooseFiles(proj, targetItems, modal, initialTotalBytes = 0) {
     const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent));
-    const progressEl = document.getElementById('batchDownloadProgress');
-    const fillEl = document.getElementById('batchProgressFill');
-    const statusEl = document.getElementById('batchProgressStatus');
-
-    if (progressEl) progressEl.style.display = 'block';
-
     const total = targetItems.length;
+    if (total === 0) return;
 
-    // Mobile Web Share API option for saving directly to Photos / Gallery
+    // Fluxo Mobile: Web Share API para salvar direto no Fotos / Galeria do iPhone e Android
     if (isMobile && navigator.canShare && typeof navigator.share === 'function') {
+      const progressEl = document.getElementById('batchDownloadProgress');
+      const fillEl = document.getElementById('batchProgressFill');
+      const statusEl = document.getElementById('batchProgressStatus');
+      if (progressEl) progressEl.style.display = 'block';
+
       try {
         if (statusEl) statusEl.textContent = 'Preparando arquivos para salvar no Fotos/Galeria...';
         const fileObjects = [];
         for (let i = 0; i < total; i++) {
           const item = targetItems[i];
-          const streamUrl = `${item.url}${item.url.includes('?') ? '&' : '?'}download=1`;
-          if (fillEl) fillEl.style.width = `${Math.round(((i + 1) / total) * 70)}%`;
-          if (statusEl) statusEl.textContent = `Carregando ${i + 1} de ${total}: ${item.fileName || item.title}...`;
+          const streamUrl = this.buildItemDownloadStreamUrl(item, proj);
+          const fileName = this.buildItemDownloadFileName(item, i + 1);
+          if (fillEl) fillEl.style.width = `${Math.round(((i + 1) / total) * 75)}%`;
+          if (statusEl) statusEl.textContent = `Carregando ${i + 1} de ${total}: ${fileName}...`;
 
           const response = await fetch(streamUrl);
-          if (!response.ok) throw new Error(`Falha ao obter arquivo ${item.fileName || item.title}`);
+          if (!response.ok) throw new Error(`Falha ao obter arquivo ${fileName}`);
           const blob = await response.blob();
-          const isImg = item.type === 'image' || (blob.type && blob.type.startsWith('image/'));
-          const isVid = item.type === 'video' || (blob.type && blob.type.startsWith('video/'));
-          const isArch = item.type === 'archive';
-          const isFl = item.type === 'file';
-
-          let ext = this.getFileExtension(item) || '';
-          if (ext.startsWith('.')) ext = ext.slice(1);
-          if (!ext) {
-            ext = isImg ? 'jpg' : (isVid ? 'mp4' : ((isArch || isFl) ? (item.extension ? item.extension.replace('.', '') : (isArch ? 'zip' : 'file')) : 'mp4'));
-          }
-
-          let fileName = item.fileName || item.title || `arquivo_${i + 1}`;
-          if (!fileName.toLowerCase().endsWith('.' + ext.toLowerCase())) {
-            fileName = `${fileName}.${ext}`;
-          }
-
           let mime = blob.type;
           const lowerName = fileName.toLowerCase();
           if (!mime || mime === 'application/octet-stream') {
             if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) mime = 'image/jpeg';
             else if (lowerName.endsWith('.png')) mime = 'image/png';
             else if (lowerName.endsWith('.webp')) mime = 'image/webp';
-            else if (lowerName.endsWith('.gif')) mime = 'image/gif';
             else if (lowerName.endsWith('.mp4')) mime = 'video/mp4';
             else if (lowerName.endsWith('.mov')) mime = 'video/quicktime';
-            else if (lowerName.endsWith('.mp3')) mime = 'audio/mpeg';
             else if (lowerName.endsWith('.pdf')) mime = 'application/pdf';
-            else mime = isImg ? 'image/jpeg' : (isVid ? 'video/mp4' : 'application/octet-stream');
+            else mime = 'application/octet-stream';
           }
-
           fileObjects.push(new File([blob], fileName, { type: mime, lastModified: Date.now() }));
         }
 
-        let canShare = false;
-        try {
-          canShare = navigator.canShare({ files: fileObjects });
-        } catch (e) {
-          canShare = false;
-        }
-
-        if (canShare) {
+        if (navigator.canShare({ files: fileObjects })) {
           if (fillEl) fillEl.style.width = '100%';
-          if (statusEl) statusEl.textContent = 'Toque em "Salvar Imagens / Vídeos" na janela para salvar no Fotos/Galeria!';
-          await navigator.share({
-            files: fileObjects,
-            title: proj.name || 'Fotos'
-          });
+          if (statusEl) statusEl.textContent = 'Toque em "Salvar Imagens / Vídeos" para concluir!';
+          await navigator.share({ files: fileObjects, title: proj.customTitle || proj.name || 'Arquivos' });
           window.showToast('Salvo com sucesso no Fotos/Galeria!');
-          if (modal) {
-            setTimeout(() => modal.classList.remove('open'), 1500);
-          }
+          if (modal) setTimeout(() => modal.classList.remove('open'), 1500);
           return;
         }
       } catch (err) {
@@ -10752,70 +11862,342 @@ class EntregaApp {
           if (statusEl) statusEl.textContent = 'Ação cancelada pelo usuário.';
           return;
         }
-        console.warn('Web Share API não concluiu, usando download direto:', err);
+      }
+      if (progressEl) progressEl.style.display = 'none';
+    }
+
+    // Desktop (PC/Mac): Seleciona previamente o diretório local no computador via File System Access API
+    let rootDirHandle = null;
+    const supportsDirPicker = typeof window.showDirectoryPicker === 'function';
+    if (supportsDirPicker) {
+      try {
+        rootDirHandle = await window.showDirectoryPicker({
+          id: 'giffu_entrega_direct_download',
+          mode: 'readwrite',
+          startIn: 'downloads'
+        });
+      } catch (pickerErr) {
+        if (pickerErr && pickerErr.name === 'AbortError') {
+          // Usuário cancelou a seleção da pasta no sistema operacional
+          return;
+        }
+        console.warn('Seleção de pasta não disponível, usando fallback de stream:', pickerErr);
       }
     }
 
-    // Direct sequential downloads (PC, Mac, and Mobile fallback)
-    for (let i = 0; i < total; i++) {
-      const item = targetItems[i];
-      const streamUrl = `${item.url}${item.url.includes('?') ? '&' : '?'}download=1`;
-      const isImg = item.type === 'image';
-      const isArch = item.type === 'archive';
-      const isFl = item.type === 'file';
-      let ext = this.getFileExtension(item) || '';
-      if (ext.startsWith('.')) ext = ext.slice(1);
-      if (!ext) {
-        ext = isImg ? 'jpg' : ((isArch || isFl) ? (item.extension ? item.extension.replace('.', '') : (isArch ? 'zip' : 'file')) : 'mp4');
+    // Prepara a lista sequencial de arquivos com nomes únicos por pasta
+    const usedNamesPerFolder = new Map();
+    const openRootFolder = this.currentFolderId ? (proj.folders || []).find(f => f.id === this.currentFolderId) : null;
+    const baseRelPrefix = openRootFolder && openRootFolder.path ? `${openRootFolder.path}/` : '';
+
+    const queue = targetItems.map((item, idx) => {
+      let relFolder = '';
+      if (rootDirHandle && item.folderPath) {
+        relFolder = baseRelPrefix && item.folderPath.startsWith(baseRelPrefix)
+          ? item.folderPath.slice(baseRelPrefix.length)
+          : (!this.currentFolderId ? item.folderPath : '');
       }
-      let fileName = item.fileName || item.title || `arquivo_${i + 1}`;
-      if (!fileName.toLowerCase().endsWith('.' + ext.toLowerCase())) {
-        fileName = `${fileName}.${ext}`;
+      const folderKey = relFolder || '__root__';
+      if (!usedNamesPerFolder.has(folderKey)) usedNamesPerFolder.set(folderKey, new Set());
+      const usedSet = usedNamesPerFolder.get(folderKey);
+
+      let baseFileName = this.buildItemDownloadFileName(item, idx + 1);
+      if (usedSet.has(baseFileName.toLowerCase())) {
+        const dotIdx = baseFileName.lastIndexOf('.');
+        const stem = dotIdx > 0 ? baseFileName.slice(0, dotIdx) : baseFileName;
+        const extPart = dotIdx > 0 ? baseFileName.slice(dotIdx) : '';
+        let counter = 2;
+        while (usedSet.has(`${stem} (${counter})${extPart}`.toLowerCase())) counter++;
+        baseFileName = `${stem} (${counter})${extPart}`;
+      }
+      usedSet.add(baseFileName.toLowerCase());
+
+      const estSize = this.getItemEstimatedBytes(item);
+      return {
+        item,
+        index: idx,
+        fileName: baseFileName,
+        relFolder,
+        expectedBytes: estSize,
+        loadedBytes: 0,
+        status: 'pending', // 'pending' | 'downloading' | 'done' | 'error'
+        pct: 0,
+        speedBps: 0
+      };
+    });
+
+    // Ativa o Painel Elegante de Progresso Sequencial
+    const optionsBox = document.getElementById('batchDownloadOptionsBox');
+    const seqPanel = document.getElementById('seqDownloadPanel');
+    const destLabelEl = document.getElementById('seqDownloadDestLabel');
+    const overallCountsEl = document.getElementById('seqDownloadOverallCounts');
+    const liveSpeedEl = document.getElementById('seqDownloadLiveSpeed');
+    const overallPctEl = document.getElementById('seqDownloadOverallPct');
+    const overallFillEl = document.getElementById('seqDownloadOverallFill');
+    const bytesSummaryEl = document.getElementById('seqDownloadBytesSummary');
+    const fileListEl = document.getElementById('seqDownloadFileList');
+    const cancelBtn = document.getElementById('btnCancelSequentialDownload');
+
+    if (optionsBox) optionsBox.style.display = 'none';
+    if (seqPanel) seqPanel.style.display = 'flex';
+    if (cancelBtn) cancelBtn.style.display = 'inline-flex';
+    if (destLabelEl) {
+      destLabelEl.textContent = rootDirHandle
+        ? `Salvando em: ${rootDirHandle.name}/`
+        : 'Baixando arquivos em sequência...';
+    }
+
+    // Renderiza as linhas iniciais da fila
+    if (fileListEl) {
+      fileListEl.innerHTML = queue.map((entry, idx) => `
+        <div class="seq-file-row is-pending" id="seqFileRow_${idx}" data-idx="${idx}">
+          <div class="seq-file-row-top">
+            <span class="seq-file-state-icon" id="seqFileIcon_${idx}">
+              <span class="seq-dot-pending"></span>
+            </span>
+            <span class="seq-file-name" title="${this.escapeHtml(entry.relFolder ? `${entry.relFolder}/${entry.fileName}` : entry.fileName)}">
+              ${this.escapeHtml(entry.relFolder ? `${entry.relFolder}/${entry.fileName}` : entry.fileName)}
+            </span>
+            <span class="seq-file-speed" id="seqFileSpeed_${idx}">Aguardando</span>
+            <span class="seq-file-pct" id="seqFilePct_${idx}">0%</span>
+          </div>
+          <div class="seq-file-bar-track">
+            <div class="seq-file-bar-fill" id="seqFileFill_${idx}" style="width: 0%;"></div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    const abortController = new AbortController();
+    this._seqDownloadAbortController = abortController;
+    this._isSeqDownloading = true;
+
+    let completedCount = 0;
+
+    const refreshOverallUi = (activeSpeedBps = 0) => {
+      let totalExpected = 0;
+      let totalLoaded = 0;
+      let allHaveSizes = true;
+      for (const q of queue) {
+        if (q.expectedBytes > 0) {
+          totalExpected += q.expectedBytes;
+          totalLoaded += Math.min(q.loadedBytes, q.expectedBytes);
+        } else {
+          allHaveSizes = false;
+        }
       }
 
-      if (fillEl) fillEl.style.width = `${Math.round(((i + 1) / total) * 100)}%`;
-      if (statusEl) statusEl.textContent = `Baixando ${i + 1} de ${total}: ${fileName}...`;
+      let overallPct = 0;
+      if (totalExpected > 0 && allHaveSizes) {
+        overallPct = Math.min(100, Math.round((totalLoaded / totalExpected) * 100));
+      } else {
+        // Fallback ponderado caso algum arquivo não tivesse tamanho prévio até iniciar
+        const sumUnits = queue.reduce((acc, q) => acc + (q.status === 'done' ? 1 : (q.pct / 100)), 0);
+        overallPct = Math.min(100, Math.round((sumUnits / total) * 100));
+      }
+
+      if (overallCountsEl) overallCountsEl.textContent = `${completedCount} de ${total} concluído${total > 1 ? 's' : ''}`;
+      if (liveSpeedEl) liveSpeedEl.textContent = activeSpeedBps > 0 ? this.formatSpeedBytesPerSec(activeSpeedBps) : (completedCount === total ? 'Concluído' : '—');
+      if (overallPctEl) overallPctEl.textContent = `${overallPct}%`;
+      if (overallFillEl) overallFillEl.style.width = `${overallPct}%`;
+      if (bytesSummaryEl) {
+        const totalDisplay = Math.max(totalLoaded, totalExpected, initialTotalBytes);
+        bytesSummaryEl.textContent = totalDisplay > 0
+          ? `${this.formatBytes(totalLoaded)} / ${this.formatBytes(totalDisplay)}`
+          : `${completedCount} / ${total} arquivos`;
+      }
+    };
+
+    refreshOverallUi(0);
+
+    // Loop estritamente SEQUENCIAL (um por um na lista, nunca simultâneo!)
+    for (let i = 0; i < queue.length; i++) {
+      if (abortController.signal.aborted || !this._isSeqDownloading) break;
+
+      const entry = queue[i];
+      entry.status = 'downloading';
+
+      const rowEl = document.getElementById(`seqFileRow_${i}`);
+      const iconEl = document.getElementById(`seqFileIcon_${i}`);
+      const speedEl = document.getElementById(`seqFileSpeed_${i}`);
+      const pctEl = document.getElementById(`seqFilePct_${i}`);
+      const fillEl = document.getElementById(`seqFileFill_${i}`);
+
+      if (rowEl) {
+        rowEl.className = 'seq-file-row is-downloading';
+        try { rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
+      }
+      if (iconEl) {
+        iconEl.innerHTML = `<span class="seq-spinner-mini"></span>`;
+      }
+      if (speedEl) speedEl.textContent = 'Conectando...';
+
+      let writableStream = null;
+      let targetSubDirHandle = null;
+      const fallbackChunks = rootDirHandle ? null : [];
 
       try {
-        const res = await fetch(streamUrl);
-        if (res.ok) {
+        const streamUrl = this.buildItemDownloadStreamUrl(entry.item, proj);
+        const res = await fetch(streamUrl, { signal: abortController.signal });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+
+        const headerLen = Number(res.headers.get('content-length')) || 0;
+        if (headerLen > 0) {
+          entry.expectedBytes = headerLen;
+        }
+
+        if (rootDirHandle) {
+          targetSubDirHandle = entry.relFolder
+            ? await this.resolveSubdirectoryHandle(rootDirHandle, entry.relFolder)
+            : rootDirHandle;
+          const fileHandle = await targetSubDirHandle.getFileHandle(entry.fileName, { create: true });
+          writableStream = await fileHandle.createWritable();
+        }
+
+        const reader = res.body && typeof res.body.getReader === 'function' ? res.body.getReader() : null;
+        let lastMeasureTime = performance.now();
+        let bytesSinceMeasure = 0;
+        let smoothedSpeedBps = 0;
+        let lastUiPaint = 0;
+        const fileStartTime = lastMeasureTime;
+
+        if (reader) {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (abortController.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+
+            if (writableStream) {
+              await writableStream.write(value);
+            } else if (fallbackChunks) {
+              fallbackChunks.push(value);
+            }
+
+            const chunkLen = value.byteLength || value.length || 0;
+            entry.loadedBytes += chunkLen;
+            bytesSinceMeasure += chunkLen;
+
+            const now = performance.now();
+            const dtSec = (now - lastMeasureTime) / 1000;
+            if (dtSec >= 0.25) {
+              const instantSpeed = bytesSinceMeasure / dtSec;
+              smoothedSpeedBps = smoothedSpeedBps > 0
+                ? (smoothedSpeedBps * 0.55 + instantSpeed * 0.45)
+                : instantSpeed;
+              bytesSinceMeasure = 0;
+              lastMeasureTime = now;
+            } else if (smoothedSpeedBps === 0 && (now - fileStartTime) > 40) {
+              smoothedSpeedBps = entry.loadedBytes / ((now - fileStartTime) / 1000);
+            }
+
+            entry.speedBps = smoothedSpeedBps;
+            if (entry.expectedBytes > 0) {
+              entry.pct = Math.min(99, Math.round((entry.loadedBytes / entry.expectedBytes) * 100));
+            }
+
+            if (now - lastUiPaint >= 75) {
+              lastUiPaint = now;
+              if (pctEl) pctEl.textContent = entry.expectedBytes > 0 ? `${entry.pct}%` : this.formatBytes(entry.loadedBytes);
+              if (fillEl) fillEl.style.width = entry.expectedBytes > 0 ? `${entry.pct}%` : '65%';
+              if (speedEl) speedEl.textContent = this.formatSpeedBytesPerSec(smoothedSpeedBps);
+              refreshOverallUi(smoothedSpeedBps);
+            }
+          }
+        } else {
           const blob = await res.blob();
-          const blobUrl = URL.createObjectURL(blob);
+          entry.loadedBytes = blob.size;
+          entry.expectedBytes = blob.size;
+          if (writableStream) {
+            await writableStream.write(blob);
+          } else {
+            fallbackChunks.push(blob);
+          }
+        }
+
+        if (writableStream) {
+          await writableStream.close();
+          writableStream = null;
+        } else if (fallbackChunks) {
+          const finalBlob = new Blob(fallbackChunks);
+          const blobUrl = URL.createObjectURL(finalBlob);
           const link = document.createElement('a');
           link.href = blobUrl;
-          link.download = fileName;
+          link.download = entry.fileName;
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
-          setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
-        } else {
-          const link = document.createElement('a');
-          link.href = streamUrl;
-          link.download = fileName;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 20000);
         }
-      } catch (err) {
-        const link = document.createElement('a');
-        link.href = streamUrl;
-        link.download = fileName;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      }
 
-      if (i < total - 1) {
-        await new Promise(r => setTimeout(r, 600));
+        const totalElapsedSec = Math.max(0.05, (performance.now() - fileStartTime) / 1000);
+        const avgSpeedBps = entry.loadedBytes / totalElapsedSec;
+
+        entry.expectedBytes = Math.max(entry.expectedBytes, entry.loadedBytes);
+        entry.pct = 100;
+        entry.status = 'done';
+        completedCount++;
+
+        if (rowEl) rowEl.className = 'seq-file-row is-done';
+        if (iconEl) {
+          iconEl.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+        }
+        if (pctEl) pctEl.textContent = '100%';
+        if (fillEl) fillEl.style.width = '100%';
+        if (speedEl) {
+          speedEl.textContent = `${this.formatBytes(entry.loadedBytes)} • ${this.formatSpeedBytesPerSec(entry.speedBps || avgSpeedBps)}`;
+        }
+        refreshOverallUi(0);
+      } catch (err) {
+        if (writableStream) {
+          try { await writableStream.abort(); } catch (_) {}
+          writableStream = null;
+          if (targetSubDirHandle) {
+            try { await targetSubDirHandle.removeEntry(entry.fileName); } catch (_) {}
+          }
+        }
+
+        if (err && err.name === 'AbortError') {
+          if (rowEl) rowEl.className = 'seq-file-row is-cancelled';
+          if (speedEl) speedEl.textContent = 'Cancelado';
+          break;
+        }
+
+        const isDiskFull = err && (
+          err.name === 'QuotaExceededError' ||
+          /quota|space|disk full|enospc/i.test(String(err.message || ''))
+        );
+
+        entry.status = 'error';
+        if (rowEl) rowEl.className = 'seq-file-row is-error';
+        if (iconEl) iconEl.textContent = '!';
+        if (speedEl) speedEl.textContent = isDiskFull ? 'Disco cheio' : 'Falha';
+
+        if (isDiskFull) {
+          this.cancelActiveSequentialDownload();
+          window.showAppAlert(
+            `O disco de destino selecionado ficou sem espaço livre durante a gravação de "${entry.fileName}". Libere espaço e tente novamente.`,
+            'Espaço em Disco Esgotado'
+          );
+          break;
+        }
       }
     }
 
-    if (fillEl) fillEl.style.width = '100%';
-    if (statusEl) statusEl.textContent = `Download de ${total} arquivo${total > 1 ? 's' : ''} concluído!`;
-    window.showToast(`${total} arquivo${total > 1 ? 's' : ''} baixado${total > 1 ? 's' : ''}!`);
-    setTimeout(() => {
-      if (modal) modal.classList.remove('open');
-    }, 2000);
+    this._isSeqDownloading = false;
+    this._seqDownloadAbortController = null;
+    if (cancelBtn) cancelBtn.style.display = 'none';
+
+    if (!abortController.signal.aborted && completedCount > 0) {
+      refreshOverallUi(0);
+      if (destLabelEl) {
+        destLabelEl.textContent = rootDirHandle
+          ? `Concluído! ${completedCount} arquivo${completedCount > 1 ? 's' : ''} salvo${completedCount > 1 ? 's' : ''} em "${rootDirHandle.name}/"`
+          : `Concluído! ${completedCount} arquivo${completedCount > 1 ? 's' : ''} baixado${completedCount > 1 ? 's' : ''}.`;
+      }
+      window.showToast(`Download concluído: ${completedCount} arquivo${completedCount > 1 ? 's' : ''}!`);
+    }
   }
 
   // Modals & User Actions
@@ -11453,6 +12835,7 @@ class EntregaApp {
     const checkComments = document.getElementById('newProjAllowComments');
     const checkHideBrand = document.getElementById('newProjHideBrand');
     const checkAllowShare = document.getElementById('newProjAllowShare');
+    const checkNewMosaic = document.getElementById('newProjPhotoMosaic');
     if (inputName) {
       inputName.value = '';
       inputName.placeholder = 'Ex: 261024-SIGEM-NOME DO PROJETO';
@@ -11463,6 +12846,19 @@ class EntregaApp {
     if (checkComments) checkComments.checked = true;
     if (checkHideBrand) checkHideBrand.checked = true;
     if (checkAllowShare) checkAllowShare.checked = true;
+    if (checkNewMosaic) checkNewMosaic.checked = true;
+
+    this._addProjCustomizeDraft = {
+      customTitle: '',
+      customLogoUrl: '',
+      customLogoBase64: null,
+      removeCustomLogo: false,
+      customTheme: 'dark',
+      allowClientViewSwitch: false,
+      showPageHeader: true,
+      customUrl: ''
+    };
+    this.updateCustomizeTriggerState('btnCustomizeNewProj', this._addProjCustomizeDraft);
 
     // Reset Title, Labels and Provider Badge to Google Drive default
     const titleEl = document.getElementById('titleModalAddDirectory');
@@ -11527,13 +12923,23 @@ class EntregaApp {
     if (checkEditAllowShare) checkEditAllowShare.checked = proj.allowShare !== false;
     const rowEditProjMosaic = document.getElementById('rowEditProjPhotoMosaic');
     const checkEditProjMosaic = document.getElementById('editProjPhotoMosaic');
-    const onlyPhotosInProj = this.projectHasOnlyPhotos(proj);
     if (rowEditProjMosaic) {
-      rowEditProjMosaic.style.display = onlyPhotosInProj ? 'flex' : 'none';
+      rowEditProjMosaic.style.display = 'flex';
     }
     if (checkEditProjMosaic) {
-      checkEditProjMosaic.checked = onlyPhotosInProj ? Boolean(proj.photoMosaic) : false;
+      checkEditProjMosaic.checked = proj.photoMosaic !== false;
     }
+    this._editProjCustomizeDraft = {
+      customTitle: proj.customTitle || '',
+      customLogoUrl: proj.customLogoUrl || '',
+      customLogoBase64: null,
+      removeCustomLogo: false,
+      customTheme: proj.customTheme || 'dark',
+      allowClientViewSwitch: Boolean(proj.allowClientViewSwitch),
+      showPageHeader: proj.showPageHeader !== false,
+      customUrl: proj.customUrl || ''
+    };
+    this.updateCustomizeTriggerState('btnCustomizeEditProj', this._editProjCustomizeDraft);
     const catSelect = document.getElementById('editProjCategory');
     if (catSelect) catSelect.value = proj.category || defaultCat;
     const divSelect = document.getElementById('editProjDivision');
@@ -13244,6 +14650,15 @@ class EntregaApp {
     document.querySelectorAll('.modal-close-btn, .btn-modal-cancel').forEach(btn => {
       btn.addEventListener('click', () => {
         const parentBackdrop = btn.closest('.modal-backdrop');
+        if (parentBackdrop && parentBackdrop.id === 'modalCustomizeGallery') {
+          parentBackdrop.classList.remove('open');
+          return;
+        }
+        if (parentBackdrop && parentBackdrop.id === 'modalBatchDownload') {
+          this.cancelActiveSequentialDownload();
+          parentBackdrop.classList.remove('open');
+          return;
+        }
         if (parentBackdrop && parentBackdrop.id === 'modalConfirmRenameMedia') {
           parentBackdrop.classList.remove('open');
           this.pendingMediaSaveCallback = null;
@@ -13473,6 +14888,102 @@ class EntregaApp {
       }
     }, { passive: true });
 
+    // Botões "Customizar" e Modal de Customização da Galeria
+    document.getElementById('btnCustomizeNewProj')?.addEventListener('click', () => {
+      this.openCustomizeGalleryModal('addProject');
+    });
+    document.getElementById('btnCustomizeEditProj')?.addEventListener('click', () => {
+      this.openCustomizeGalleryModal('editProject');
+    });
+    document.getElementById('btnCustomizeEditFolder')?.addEventListener('click', () => {
+      this.openCustomizeGalleryModal('editFolder');
+    });
+
+    const closeCustomizeOnly = () => {
+      document.getElementById('modalCustomizeGallery')?.classList.remove('open');
+    };
+    document.getElementById('btnCloseCustomizeGallery')?.addEventListener('click', closeCustomizeOnly);
+    document.getElementById('btnCancelCustomizeGallery')?.addEventListener('click', closeCustomizeOnly);
+
+    document.getElementById('btnSelectCustomLogo')?.addEventListener('click', () => {
+      document.getElementById('inputCustomGalleryLogo')?.click();
+    });
+
+    document.getElementById('btnRemoveCustomLogo')?.addEventListener('click', () => {
+      this._workingLogoState = {
+        customLogoUrl: '',
+        customLogoBase64: null,
+        removeCustomLogo: true,
+        fileName: ''
+      };
+      this.refreshCustomizeLogoPreviewUi();
+      const errEl = document.getElementById('customLogoErrorMsg');
+      if (errEl) errEl.style.display = 'none';
+    });
+
+    document.getElementById('inputCustomGalleryLogo')?.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      const errEl = document.getElementById('customLogoErrorMsg');
+      if (errEl) {
+        errEl.style.display = 'none';
+        errEl.textContent = '';
+      }
+      try {
+        const validated = await this.validateTransparentPngLogoFile(file);
+        this._workingLogoState = {
+          customLogoUrl: '',
+          customLogoBase64: validated.dataUrl,
+          removeCustomLogo: false,
+          fileName: validated.fileName,
+          fileInfo: `${validated.width}x${validated.height} • ${this.formatBytes(validated.sizeBytes)}`
+        };
+        this.refreshCustomizeLogoPreviewUi();
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message || 'Logo PNG inválido.';
+          errEl.style.display = 'block';
+        }
+      }
+    });
+
+    document.getElementById('formCustomizeGallery')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const customTitle = (document.getElementById('inputCustomGalleryTitle')?.value || '').trim();
+      const customTheme = document.getElementById('radioCustomThemeLight')?.checked ? 'light' : 'dark';
+      const allowClientViewSwitch = Boolean(document.getElementById('checkCustomAllowViewSwitch')?.checked);
+      const showPageHeader = Boolean(document.getElementById('checkCustomShowPageHeader')?.checked);
+      const rawUrl = (document.getElementById('inputCustomGalleryUrl')?.value || '').trim();
+      const st = this._workingLogoState || {};
+
+      const updatedDraft = {
+        customTitle,
+        customTheme,
+        allowClientViewSwitch,
+        showPageHeader,
+        customUrl: rawUrl,
+        customLogoUrl: st.customLogoUrl || '',
+        customLogoBase64: st.customLogoBase64 || null,
+        removeCustomLogo: Boolean(st.removeCustomLogo),
+        logoFileName: st.fileName || ''
+      };
+
+      if (this._activeCustomizeContext === 'addProject') {
+        this._addProjCustomizeDraft = updatedDraft;
+        this.updateCustomizeTriggerState('btnCustomizeNewProj', updatedDraft);
+      } else if (this._activeCustomizeContext === 'editProject') {
+        this._editProjCustomizeDraft = updatedDraft;
+        this.updateCustomizeTriggerState('btnCustomizeEditProj', updatedDraft);
+      } else if (this._activeCustomizeContext === 'editFolder') {
+        this._folderCustomizeDraft = updatedDraft;
+        this.updateCustomizeTriggerState('btnCustomizeEditFolder', updatedDraft);
+      }
+
+      closeCustomizeOnly();
+      window.showToast('Customizações aplicadas. Salve a janela para gravar.');
+    });
+
     // Form Add Directory Submit
     document.getElementById('formAddDirectory')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -13490,6 +15001,10 @@ class EntregaApp {
       const allowShare = document.getElementById('newProjAllowShare')
         ? document.getElementById('newProjAllowShare').checked
         : true;
+      const photoMosaic = document.getElementById('newProjPhotoMosaic')
+        ? document.getElementById('newProjPhotoMosaic').checked
+        : true;
+      const custDraft = this._addProjCustomizeDraft || {};
       const currentYear = new Date().getFullYear().toString();
 
       const loaderEl = document.getElementById('addDirectoryLoading');
@@ -13523,9 +15038,17 @@ class EntregaApp {
           allowComments,
           allowShare,
           hideBrandName,
+          photoMosaic,
+          customTitle: custDraft.customTitle || '',
+          customTheme: custDraft.customTheme || 'dark',
+          allowClientViewSwitch: photoMosaic ? Boolean(custDraft.allowClientViewSwitch) : false,
+          showPageHeader: custDraft.showPageHeader !== false,
+          customUrl: custDraft.customUrl || '',
+          customLogoBase64: custDraft.customLogoBase64 || undefined,
           year: currentYear
         });
 
+        this._addProjCustomizeDraft = null;
         await this.fetchData();
         this.selectedProject = newProj;
         document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
@@ -13567,10 +15090,8 @@ class EntregaApp {
       const allowShare = document.getElementById('editProjAllowShare')
         ? document.getElementById('editProjAllowShare').checked
         : true;
-      const rowEditProjMosaic = document.getElementById('rowEditProjPhotoMosaic');
-      const photoMosaic = (rowEditProjMosaic && rowEditProjMosaic.style.display !== 'none')
-        ? Boolean(document.getElementById('editProjPhotoMosaic')?.checked)
-        : undefined;
+      const photoMosaic = Boolean(document.getElementById('editProjPhotoMosaic')?.checked);
+      const custDraft = this._editProjCustomizeDraft || {};
 
       const loaderEl = document.getElementById('editDirectoryLoading');
       const submitBtn = document.getElementById('btnSubmitEditProject') || e.target.querySelector('button[type="submit"]');
@@ -13607,10 +15128,18 @@ class EntregaApp {
           password,
           allowComments,
           allowShare,
-          hideBrandName
+          hideBrandName,
+          photoMosaic,
+          customTitle: custDraft.customTitle !== undefined ? custDraft.customTitle : (targetProject.customTitle || ''),
+          customTheme: custDraft.customTheme || targetProject.customTheme || 'dark',
+          allowClientViewSwitch: photoMosaic ? Boolean(custDraft.allowClientViewSwitch) : false,
+          showPageHeader: custDraft.showPageHeader !== undefined ? custDraft.showPageHeader : (targetProject.showPageHeader !== false),
+          customUrl: custDraft.customUrl !== undefined ? custDraft.customUrl : (targetProject.customUrl || '')
         };
-        if (photoMosaic !== undefined) {
-          projPayload.photoMosaic = photoMosaic;
+        if (custDraft.removeCustomLogo) {
+          projPayload.removeCustomLogo = true;
+        } else if (custDraft.customLogoBase64) {
+          projPayload.customLogoBase64 = custDraft.customLogoBase64;
         }
         const updated = await window.API.updateProject(targetProject.id, projPayload);
 
@@ -13619,6 +15148,7 @@ class EntregaApp {
           this.selectedProject = updated;
         }
         this.editingProject = null;
+        this._editProjCustomizeDraft = null;
         document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
         window.showToast('Diretório e configurações atualizados!');
         const mainContentArea = document.getElementById('mainContentArea');
@@ -13758,10 +15288,8 @@ class EntregaApp {
       const allowShare = document.getElementById('editFolderAllowShare')
         ? document.getElementById('editFolderAllowShare').checked
         : true;
-      const rowEditFolderMosaic = document.getElementById('rowEditFolderPhotoMosaic');
-      const photoMosaic = (rowEditFolderMosaic && rowEditFolderMosaic.style.display !== 'none')
-        ? Boolean(document.getElementById('editFolderPhotoMosaic')?.checked)
-        : undefined;
+      const photoMosaic = Boolean(document.getElementById('editFolderPhotoMosaic')?.checked);
+      const folderCustDraft = this._folderCustomizeDraft || {};
       const rawPasswordInput = document.getElementById('editFolderPassword')
         ? document.getElementById('editFolderPassword').value.trim()
         : '';
@@ -13777,24 +15305,53 @@ class EntregaApp {
           btnSave.textContent = 'Salvando...';
         }
 
-        await window.API.setFolderComments(proj.id, folder.id, allowComments, name, hideBrandName, allowShare, undefined, passwordToSave, photoMosaic);
+        const extraCust = {
+          customTitle: folderCustDraft.customTitle !== undefined ? folderCustDraft.customTitle : (folder.customTitle || ''),
+          customTheme: folderCustDraft.customTheme || folder.customTheme || 'dark',
+          allowClientViewSwitch: photoMosaic ? Boolean(folderCustDraft.allowClientViewSwitch) : false,
+          showPageHeader: folderCustDraft.showPageHeader !== undefined ? folderCustDraft.showPageHeader : (folder.showPageHeader !== false),
+          customUrl: folderCustDraft.customUrl !== undefined ? folderCustDraft.customUrl : (folder.customUrl || '')
+        };
+        if (folderCustDraft.removeCustomLogo) {
+          extraCust.removeCustomLogo = true;
+        } else if (folderCustDraft.customLogoBase64) {
+          extraCust.customLogoBase64 = folderCustDraft.customLogoBase64;
+        }
+
+        const folderRes = await window.API.setFolderComments(proj.id, folder.id, allowComments, name, hideBrandName, allowShare, undefined, passwordToSave, photoMosaic, extraCust);
+        const savedFol = (folderRes && folderRes.folder) ? folderRes.folder : {};
         folder.allowComments = allowComments;
         folder.hideBrandName = hideBrandName;
         folder.allowShare = allowShare;
-        if (photoMosaic !== undefined) folder.photoMosaic = photoMosaic;
+        folder.photoMosaic = photoMosaic;
+        folder.customTitle = savedFol.customTitle !== undefined ? savedFol.customTitle : extraCust.customTitle;
+        folder.customTheme = savedFol.customTheme || extraCust.customTheme;
+        folder.allowClientViewSwitch = Boolean(savedFol.allowClientViewSwitch ?? extraCust.allowClientViewSwitch);
+        folder.showPageHeader = savedFol.showPageHeader !== undefined ? savedFol.showPageHeader : extraCust.showPageHeader;
+        folder.customUrl = savedFol.customUrl !== undefined ? savedFol.customUrl : extraCust.customUrl;
+        if (savedFol.customLogoUrl !== undefined) folder.customLogoUrl = savedFol.customLogoUrl;
         folder.password = passwordToSave || null;
         folder.hasOwnPassword = Boolean(passwordToSave);
         if (name) folder.name = name;
         const pFolder = (proj.folders || []).find(f => f.id === folder.id);
         if (pFolder) {
-          pFolder.allowComments = allowComments;
-          pFolder.hideBrandName = hideBrandName;
-          pFolder.allowShare = allowShare;
-          if (photoMosaic !== undefined) pFolder.photoMosaic = photoMosaic;
-          pFolder.password = passwordToSave || null;
-          pFolder.hasOwnPassword = Boolean(passwordToSave);
+          Object.assign(pFolder, {
+            allowComments,
+            hideBrandName,
+            allowShare,
+            photoMosaic,
+            customTitle: folder.customTitle,
+            customTheme: folder.customTheme,
+            allowClientViewSwitch: folder.allowClientViewSwitch,
+            showPageHeader: folder.showPageHeader,
+            customUrl: folder.customUrl,
+            customLogoUrl: folder.customLogoUrl,
+            password: passwordToSave || null,
+            hasOwnPassword: Boolean(passwordToSave)
+          });
           if (name) pFolder.name = name;
         }
+        this._folderCustomizeDraft = null;
 
         document.getElementById('modalEditFolder')?.classList.remove('open');
         window.showToast('Configurações da pasta atualizadas!');

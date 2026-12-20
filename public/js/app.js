@@ -11779,20 +11779,74 @@ class EntregaApp {
       };
     }
 
-    // Option 2: Arquivos Soltos (seleciona pasta local no computador e faz download online direto um por um com progresso real e velocidade)
+    // Option 2: Arquivos Soltos (PC/Mac: seleciona pasta direto no clique preservando user-gesture e salva online direto na pasta; Mobile: Fotos/Galeria)
     const btnLoose = document.getElementById('btnOptionDownloadLoose');
     if (btnLoose) {
       btnLoose.onclick = async () => {
-        const spaceCheck = await this.checkDiskSpaceAvailability(estimatedTotalBytes);
-        if (spaceCheck.checked && !spaceCheck.enough) {
-          renderDiskBanner(spaceCheck);
+        // Usa o resultado já verificado ao abrir o modal para NÃO perder o user-gesture exigido por showDirectoryPicker()
+        if (latestDiskCheck && latestDiskCheck.checked && !latestDiskCheck.enough) {
+          renderDiskBanner(latestDiskCheck);
           window.showAppAlert(
-            `Não há espaço em disco suficiente para baixar os arquivos selecionados.\n\nEspaço necessário: ${this.formatBytes(estimatedTotalBytes)}\nEspaço disponível: ${this.formatBytes(spaceCheck.freeBytes)}`,
+            `Não há espaço em disco suficiente para baixar os arquivos selecionados.\n\nEspaço necessário: ${this.formatBytes(estimatedTotalBytes)}\nEspaço disponível: ${this.formatBytes(latestDiskCheck.freeBytes)}`,
             'Espaço em Disco Insuficiente'
           );
           return;
         }
-        await this.downloadLooseFiles(proj, targetItems, modal, estimatedTotalBytes);
+
+        const isMobileDevice = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent));
+        let preselectedDirHandle = null;
+
+        if (!isMobileDevice) {
+          if (typeof window.showDirectoryPicker !== 'function') {
+            window.showAppAlert(
+              'Seu navegador atual não permite selecionar uma pasta local diretamente pelo app.\n\nUse Google Chrome, Microsoft Edge, Brave ou Opera para salvar arquivos soltos direto na pasta escolhida, ou utilize a opção "Arquivo .ZIP Compactado".',
+              'Seleção de Pasta Indisponível'
+            );
+            return;
+          }
+          try {
+            // Chamado imediatamente no tick do clique para garantir 100% de compatibilidade com a política de gesto do usuário
+            preselectedDirHandle = await window.showDirectoryPicker({
+              id: 'giffu_entrega_direct_download',
+              mode: 'readwrite',
+              startIn: 'downloads'
+            });
+          } catch (pickerErr) {
+            if (pickerErr && pickerErr.name === 'AbortError') {
+              return;
+            }
+            window.showAppAlert(
+              'Não foi possível abrir o seletor de pastas do computador. Verifique as permissões do navegador ou utilize a opção .ZIP.',
+              'Aviso'
+            );
+            return;
+          }
+
+          // Confirma permissão de escrita na pasta selecionada antes de iniciar o download
+          if (preselectedDirHandle && typeof preselectedDirHandle.queryPermission === 'function') {
+            let perm = await preselectedDirHandle.queryPermission({ mode: 'readwrite' });
+            if (perm !== 'granted' && typeof preselectedDirHandle.requestPermission === 'function') {
+              perm = await preselectedDirHandle.requestPermission({ mode: 'readwrite' });
+            }
+            if (perm !== 'granted') {
+              window.showToast('Permissão de gravação na pasta não concedida.');
+              return;
+            }
+          }
+        }
+
+        // Conferência final de espaço em disco após confirmação da pasta (ou antes do download no mobile)
+        const finalSpaceCheck = await this.checkDiskSpaceAvailability(estimatedTotalBytes);
+        if (finalSpaceCheck.checked && !finalSpaceCheck.enough) {
+          renderDiskBanner(finalSpaceCheck);
+          window.showAppAlert(
+            `Não há espaço em disco suficiente para baixar os arquivos selecionados.\n\nEspaço necessário: ${this.formatBytes(estimatedTotalBytes)}\nEspaço disponível: ${this.formatBytes(finalSpaceCheck.freeBytes)}`,
+            'Espaço em Disco Insuficiente'
+          );
+          return;
+        }
+
+        await this.downloadLooseFiles(proj, targetItems, modal, estimatedTotalBytes, preselectedDirHandle);
       };
     }
   }
@@ -11810,78 +11864,80 @@ class EntregaApp {
     return curr;
   }
 
-  async downloadLooseFiles(proj, targetItems, modal, initialTotalBytes = 0) {
+  async downloadLooseFiles(proj, targetItems, modal, initialTotalBytes = 0, preselectedDirHandle = null) {
     const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent));
     const total = targetItems.length;
     if (total === 0) return;
 
-    // Fluxo Mobile: Web Share API para salvar direto no Fotos / Galeria do iPhone e Android
-    if (isMobile && navigator.canShare && typeof navigator.share === 'function') {
-      const progressEl = document.getElementById('batchDownloadProgress');
-      const fillEl = document.getElementById('batchProgressFill');
-      const statusEl = document.getElementById('batchProgressStatus');
-      if (progressEl) progressEl.style.display = 'block';
+    // Fluxo Mobile (iOS e Android): baixa um por um / salva no app Fotos ou Galeria
+    if (isMobile) {
+      if (navigator.canShare && typeof navigator.share === 'function') {
+        const progressEl = document.getElementById('batchDownloadProgress');
+        const fillEl = document.getElementById('batchProgressFill');
+        const statusEl = document.getElementById('batchProgressStatus');
+        if (progressEl) progressEl.style.display = 'block';
 
-      try {
-        if (statusEl) statusEl.textContent = 'Preparando arquivos para salvar no Fotos/Galeria...';
-        const fileObjects = [];
-        for (let i = 0; i < total; i++) {
-          const item = targetItems[i];
-          const streamUrl = this.buildItemDownloadStreamUrl(item, proj);
-          const fileName = this.buildItemDownloadFileName(item, i + 1);
-          if (fillEl) fillEl.style.width = `${Math.round(((i + 1) / total) * 75)}%`;
-          if (statusEl) statusEl.textContent = `Carregando ${i + 1} de ${total}: ${fileName}...`;
+        try {
+          if (statusEl) statusEl.textContent = 'Preparando arquivos para salvar no Fotos/Galeria...';
+          const fileObjects = [];
+          for (let i = 0; i < total; i++) {
+            const item = targetItems[i];
+            const streamUrl = this.buildItemDownloadStreamUrl(item, proj);
+            const fileName = this.buildItemDownloadFileName(item, i + 1);
+            if (fillEl) fillEl.style.width = `${Math.round(((i + 1) / total) * 80)}%`;
+            if (statusEl) statusEl.textContent = `Baixando ${i + 1} de ${total}: ${fileName}...`;
 
-          const response = await fetch(streamUrl);
-          if (!response.ok) throw new Error(`Falha ao obter arquivo ${fileName}`);
-          const blob = await response.blob();
-          let mime = blob.type;
-          const lowerName = fileName.toLowerCase();
-          if (!mime || mime === 'application/octet-stream') {
-            if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) mime = 'image/jpeg';
-            else if (lowerName.endsWith('.png')) mime = 'image/png';
-            else if (lowerName.endsWith('.webp')) mime = 'image/webp';
-            else if (lowerName.endsWith('.mp4')) mime = 'video/mp4';
-            else if (lowerName.endsWith('.mov')) mime = 'video/quicktime';
-            else if (lowerName.endsWith('.pdf')) mime = 'application/pdf';
-            else mime = 'application/octet-stream';
+            const response = await fetch(streamUrl);
+            if (!response.ok) throw new Error(`Falha ao obter arquivo ${fileName}`);
+            const blob = await response.blob();
+            let mime = blob.type;
+            const lowerName = fileName.toLowerCase();
+            if (!mime || mime === 'application/octet-stream') {
+              if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) mime = 'image/jpeg';
+              else if (lowerName.endsWith('.png')) mime = 'image/png';
+              else if (lowerName.endsWith('.webp')) mime = 'image/webp';
+              else if (lowerName.endsWith('.mp4')) mime = 'video/mp4';
+              else if (lowerName.endsWith('.mov')) mime = 'video/quicktime';
+              else if (lowerName.endsWith('.pdf')) mime = 'application/pdf';
+              else mime = 'application/octet-stream';
+            }
+            fileObjects.push(new File([blob], fileName, { type: mime, lastModified: Date.now() }));
           }
-          fileObjects.push(new File([blob], fileName, { type: mime, lastModified: Date.now() }));
-        }
 
-        if (navigator.canShare({ files: fileObjects })) {
-          if (fillEl) fillEl.style.width = '100%';
-          if (statusEl) statusEl.textContent = 'Toque em "Salvar Imagens / Vídeos" para concluir!';
-          await navigator.share({ files: fileObjects, title: proj.customTitle || proj.name || 'Arquivos' });
-          window.showToast('Salvo com sucesso no Fotos/Galeria!');
-          if (modal) setTimeout(() => modal.classList.remove('open'), 1500);
-          return;
+          if (navigator.canShare({ files: fileObjects })) {
+            if (fillEl) fillEl.style.width = '100%';
+            if (statusEl) statusEl.textContent = 'Toque em "Salvar Imagens / Vídeos" para salvar no Fotos/Galeria!';
+            await navigator.share({ files: fileObjects, title: proj.customTitle || proj.name || 'Arquivos' });
+            window.showToast('Salvo com sucesso no Fotos/Galeria!');
+            if (modal) setTimeout(() => modal.classList.remove('open'), 1500);
+            return;
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') {
+            if (statusEl) statusEl.textContent = 'Ação cancelada pelo usuário.';
+            return;
+          }
         }
-      } catch (err) {
-        if (err.name === 'AbortError') {
-          if (statusEl) statusEl.textContent = 'Ação cancelada pelo usuário.';
-          return;
-        }
+        if (progressEl) progressEl.style.display = 'none';
       }
-      if (progressEl) progressEl.style.display = 'none';
     }
 
-    // Desktop (PC/Mac): Seleciona previamente o diretório local no computador via File System Access API
-    let rootDirHandle = null;
-    const supportsDirPicker = typeof window.showDirectoryPicker === 'function';
-    if (supportsDirPicker) {
-      try {
-        rootDirHandle = await window.showDirectoryPicker({
-          id: 'giffu_entrega_direct_download',
-          mode: 'readwrite',
-          startIn: 'downloads'
-        });
-      } catch (pickerErr) {
-        if (pickerErr && pickerErr.name === 'AbortError') {
-          // Usuário cancelou a seleção da pasta no sistema operacional
+    // Desktop (PC/Mac): usa a pasta local já selecionada e confirmada pelo usuário no app (SEM disparar downloads individuais pelo navegador)
+    let rootDirHandle = preselectedDirHandle;
+    if (!isMobile && !rootDirHandle) {
+      if (typeof window.showDirectoryPicker === 'function') {
+        try {
+          rootDirHandle = await window.showDirectoryPicker({
+            id: 'giffu_entrega_direct_download',
+            mode: 'readwrite',
+            startIn: 'downloads'
+          });
+        } catch (pickerErr) {
+          if (pickerErr && pickerErr.name === 'AbortError') return;
           return;
         }
-        console.warn('Seleção de pasta não disponível, usando fallback de stream:', pickerErr);
+      } else {
+        return;
       }
     }
 

@@ -6732,55 +6732,86 @@ class EntregaApp {
     });
 
     // Upload de Arquivos Direto para o Google Drive (Exclusivo Modo Autor)
+    // Remove quaisquer listeners de drag & drop anteriores registrados neste container persistente para NUNCA multiplicar uploads!
+    if (this._galleryUploadDropHandlers && this._galleryUploadDropHandlers.container) {
+      const prev = this._galleryUploadDropHandlers;
+      prev.container.removeEventListener('dragenter', prev.onDragEnter);
+      prev.container.removeEventListener('dragleave', prev.onDragLeave);
+      prev.container.removeEventListener('dragover', prev.onDragOver);
+      prev.container.removeEventListener('drop', prev.onDrop);
+      this._galleryUploadDropHandlers = null;
+    }
+
     if (!this.isClientMode) {
       const btnUploadMedia = document.getElementById('btnUploadMedia');
       const inputUploadMedia = document.getElementById('inputUploadMedia');
       const targetFolderId = this.currentFolderId || proj.driveFolderId;
       const targetFolderName = currentFolder ? currentFolder.name : proj.name;
 
-      btnUploadMedia?.addEventListener('click', () => {
-        inputUploadMedia?.click();
-      });
+      if (btnUploadMedia) {
+        btnUploadMedia.onclick = () => {
+          if (this._isUploadingFiles) return;
+          inputUploadMedia?.click();
+        };
+      }
 
-      inputUploadMedia?.addEventListener('change', (e) => {
-        if (e.target.files && e.target.files.length > 0) {
-          this.handleFilesUpload(e.target.files, targetFolderId, targetFolderName);
+      if (inputUploadMedia) {
+        inputUploadMedia.onchange = (e) => {
+          const picked = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
-        }
-      });
+          if (picked.length > 0) {
+            this.handleFilesUpload(picked, targetFolderId, targetFolderName);
+          }
+        };
+      }
 
       let dragCounter = 0;
       const dropOverlay = document.getElementById('uploadDropOverlay');
 
-      container.addEventListener('dragenter', (e) => {
+      const onDragEnter = (e) => {
         if (!e.dataTransfer || !e.dataTransfer.types || !Array.from(e.dataTransfer.types).includes('Files')) return;
         e.preventDefault();
         dragCounter++;
         if (dropOverlay) dropOverlay.classList.add('visible');
-      });
+      };
 
-      container.addEventListener('dragleave', (e) => {
+      const onDragLeave = (e) => {
         e.preventDefault();
         dragCounter--;
         if (dragCounter <= 0) {
           dragCounter = 0;
           if (dropOverlay) dropOverlay.classList.remove('visible');
         }
-      });
+      };
 
-      container.addEventListener('dragover', (e) => {
+      const onDragOver = (e) => {
         if (!e.dataTransfer || !e.dataTransfer.types || !Array.from(e.dataTransfer.types).includes('Files')) return;
         e.preventDefault();
-      });
+      };
 
-      container.addEventListener('drop', (e) => {
+      const onDrop = (e) => {
         e.preventDefault();
         dragCounter = 0;
         if (dropOverlay) dropOverlay.classList.remove('visible');
-        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          this.handleFilesUpload(e.dataTransfer.files, targetFolderId, targetFolderName);
+        if (this._isUploadingFiles) return;
+        const dropped = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+        if (dropped.length > 0) {
+          this.handleFilesUpload(dropped, targetFolderId, targetFolderName);
         }
-      });
+      };
+
+      container.addEventListener('dragenter', onDragEnter);
+      container.addEventListener('dragleave', onDragLeave);
+      container.addEventListener('dragover', onDragOver);
+      container.addEventListener('drop', onDrop);
+
+      this._galleryUploadDropHandlers = {
+        container,
+        onDragEnter,
+        onDragLeave,
+        onDragOver,
+        onDrop
+      };
     }
 
     // Toggle View Mode (Mosaico vs Galeria vs Colunas macOS)
@@ -12666,15 +12697,23 @@ class EntregaApp {
   async handleFilesUpload(files, targetFolderId, targetFolderName, optionalProj = null) {
     if (!files || files.length === 0) return;
     if (this.isClientMode) return; // Strict safety guarantee
+    if (this._isUploadingFiles) {
+      window.showToast('Já existe um upload em andamento. Aguarde a conclusão.');
+      return;
+    }
 
     const proj = optionalProj || this.selectedProject;
     if (!proj) return;
 
+    this._isUploadingFiles = true;
+    const btnUploadEl = document.getElementById('btnUploadMedia');
+    if (btnUploadEl) btnUploadEl.disabled = true;
+
     const fileList = Array.from(files);
     const totalFiles = fileList.length;
 
-    // Criar modal de progresso de upload
     let progressModal = document.getElementById('uploadProgressModal');
+    try {
     if (!progressModal) {
       progressModal = document.createElement('div');
       progressModal.id = 'uploadProgressModal';
@@ -12789,6 +12828,13 @@ class EntregaApp {
         }
       } catch (_) {}
       this.render();
+    }
+    } finally {
+      this._isUploadingFiles = false;
+      const btnUploadElDone = document.getElementById('btnUploadMedia');
+      if (btnUploadElDone) btnUploadElDone.disabled = false;
+      const modalLeftover = document.getElementById('uploadProgressModal');
+      if (modalLeftover) modalLeftover.remove();
     }
   }
 
@@ -13810,14 +13856,17 @@ class EntregaApp {
       ctxInputUpload?.click();
     });
 
-    ctxInputUpload?.addEventListener('change', (e) => {
-      if (e.target.files && e.target.files.length > 0 && this._pendingCtxUpload) {
-        const { targetFolderId, targetFolderName, project } = this._pendingCtxUpload;
-        this.handleFilesUpload(e.target.files, targetFolderId, targetFolderName, project);
-        this._pendingCtxUpload = null;
+    if (ctxInputUpload) {
+      ctxInputUpload.onchange = (e) => {
+        const picked = e.target.files ? Array.from(e.target.files) : [];
         e.target.value = '';
-      }
-    });
+        if (picked.length > 0 && this._pendingCtxUpload) {
+          const { targetFolderId, targetFolderName, project } = this._pendingCtxUpload;
+          this._pendingCtxUpload = null;
+          this.handleFilesUpload(picked, targetFolderId, targetFolderName, project);
+        }
+      };
+    }
 
     // Action 2: Editar (Abre janela padrão do elemento)
     const btnEdit = document.getElementById('ctxBtnEdit');

@@ -2200,6 +2200,27 @@ class EntregaApp {
     `;
   }
 
+  swapMosaicHeroSlide(slideA, slideB, nextUrl) {
+    if (!slideA || !slideB || !nextUrl || !document.body.contains(slideA)) return;
+    const showingA = this._heroShowingA !== false;
+    const incoming = showingA ? slideB : slideA;
+    const outgoing = showingA ? slideA : slideB;
+
+    // Reseta o slide entrante para scale(1) e opacity:0 sem animação antes de iniciar o fade-in + zoom suave
+    incoming.style.transition = 'none';
+    incoming.classList.remove('is-visible', 'is-zooming');
+    incoming.style.backgroundImage = `url('${nextUrl.replace(/'/g, "\\'")}')`;
+    void incoming.offsetWidth;
+    incoming.style.transition = '';
+
+    // Mantém .is-zooming no slide sainte durante o fade-out para NUNCA dar pulo de escala!
+    incoming.classList.add('is-visible', 'is-zooming');
+    outgoing.classList.remove('is-visible');
+
+    this._heroShowingA = !showingA;
+    this._currentDisplayedHeroSlideUrl = nextUrl;
+  }
+
   transitionMosaicHeroSlideshow(container, gData) {
     const root = container || document;
     const slideA = root.querySelector('#mosaicHeroSlideA');
@@ -2224,16 +2245,7 @@ class EntregaApp {
 
     const doSwap = () => {
       if (!document.body.contains(slideA)) return;
-      const showingA = this._heroShowingA !== false;
-      const incoming = showingA ? slideB : slideA;
-      const outgoing = showingA ? slideA : slideB;
-      incoming.style.backgroundImage = `url('${targetUrl.replace(/'/g, "\\'")}')`;
-      incoming.classList.remove('is-visible');
-      void incoming.offsetWidth;
-      incoming.classList.add('is-visible');
-      outgoing.classList.remove('is-visible');
-      this._heroShowingA = !showingA;
-      this._currentDisplayedHeroSlideUrl = targetUrl;
+      this.swapMosaicHeroSlide(slideA, slideB, targetUrl);
       this.initMosaicHeroSlideshow(root, { keepActiveLayer: true });
     };
 
@@ -2267,6 +2279,14 @@ class EntregaApp {
 
     if (!keepActiveLayer) {
       this._heroShowingA = slideA.classList.contains('is-visible') || !slideB.classList.contains('is-visible');
+      const initialActive = this._heroShowingA ? slideA : slideB;
+      if (initialActive && !initialActive.classList.contains('is-zooming')) {
+        requestAnimationFrame(() => {
+          if (document.body.contains(initialActive)) {
+            initialActive.classList.add('is-zooming');
+          }
+        });
+      }
     }
 
     // Se acabou de montar o hero vindo de outra pasta, faz fade suave da foto anterior para a nova
@@ -2276,15 +2296,7 @@ class EntregaApp {
       const preloader = new Image();
       const applySwap = () => {
         if (!document.body.contains(slideA)) return;
-        const incoming = this._heroShowingA ? slideB : slideA;
-        const outgoing = this._heroShowingA ? slideA : slideB;
-        incoming.style.backgroundImage = `url('${pendingUrl.replace(/'/g, "\\'")}')`;
-        incoming.classList.remove('is-visible');
-        void incoming.offsetWidth;
-        incoming.classList.add('is-visible');
-        outgoing.classList.remove('is-visible');
-        this._heroShowingA = !this._heroShowingA;
-        this._currentDisplayedHeroSlideUrl = pendingUrl;
+        this.swapMosaicHeroSlide(slideA, slideB, pendingUrl);
       };
       preloader.onload = applySwap;
       preloader.onerror = applySwap;
@@ -2306,15 +2318,7 @@ class EntregaApp {
       const preloader = new Image();
       preloader.onload = () => {
         if (!document.body.contains(slideA)) return;
-        const incoming = this._heroShowingA ? slideB : slideA;
-        const outgoing = this._heroShowingA ? slideA : slideB;
-        incoming.style.backgroundImage = `url('${nextUrl.replace(/'/g, "\\'")}')`;
-        incoming.classList.remove('is-visible');
-        void incoming.offsetWidth;
-        incoming.classList.add('is-visible');
-        outgoing.classList.remove('is-visible');
-        this._heroShowingA = !this._heroShowingA;
-        this._currentDisplayedHeroSlideUrl = nextUrl;
+        this.swapMosaicHeroSlide(slideA, slideB, nextUrl);
         currentIdx = nextIdx;
       };
       preloader.src = nextUrl;

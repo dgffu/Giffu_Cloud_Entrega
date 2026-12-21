@@ -9805,33 +9805,28 @@ body.client-editorial-mosaic-mode .mosaic-editorial-hero {
   z-index: 1;
 }
 
-@keyframes mosaicHeroGentleZoomIn {
-  0% {
-    transform: scale(1);
-  }
-  100% {
-    transform: scale(1.045);
-  }
-}
-
 .mosaic-hero-slide {
   position: absolute;
-  inset: -8px;
+  inset: -14px;
   background-size: cover;
   /* Primeiro terço horizontal das fotos (enquadramento editorial) */
   background-position: 50% 28%;
   background-repeat: no-repeat;
   transform-origin: 50% 28%;
-  filter: blur(2.5px);
+  filter: blur(5px);
   opacity: 0;
   transform: scale(1);
-  transition: opacity 1.3s ease-in-out;
+  transition: opacity 1.35s ease-in-out;
   will-change: opacity, transform;
+}
+
+.mosaic-hero-slide.is-zooming {
+  transform: scale(1.05);
+  transition: opacity 1.35s ease-in-out, transform 8.5s ease-out;
 }
 
 .mosaic-hero-slide.is-visible {
   opacity: 1;
-  animation: mosaicHeroGentleZoomIn 8.5s ease-out forwards;
 }
 
 .mosaic-hero-fade-overlay {

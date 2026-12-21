@@ -15626,6 +15626,12 @@ class EntregaApp {
       const modal = document.getElementById('modalSettings');
       if (modal) {
         document.getElementById('settingAuthorName').value = this.getAuthorBrandName();
+        const shareDescInput = document.getElementById('settingShareDescription');
+        if (shareDescInput) {
+          shareDescInput.value = (this.data?.settings?.shareDescription && this.data.settings.shareDescription.trim())
+            ? this.data.settings.shareDescription
+            : 'A entrega do seu conteúdo chegou!';
+        }
         const currentDefMode = this.getDefaultViewMode();
         const radioGrid = document.getElementById('settingDefaultViewModeGrid');
         const radioCols = document.getElementById('settingDefaultViewModeColumns');
@@ -15666,6 +15672,10 @@ class EntregaApp {
         if (authorNameInput) authorNameInput.focus();
         return;
       }
+      const shareDescriptionInput = document.getElementById('settingShareDescription');
+      const shareDescription = (shareDescriptionInput && shareDescriptionInput.value.trim())
+        ? shareDescriptionInput.value.trim()
+        : 'A entrega do seu conteúdo chegou!';
       const showFileExtensions = Boolean(document.getElementById('settingShowFileExtensions')?.checked);
       const defaultViewMode = document.getElementById('settingDefaultViewModeColumns')?.checked ? 'columns' : 'grid';
       const videoCoverMode = document.getElementById('settingVideoCoverModeFirst')?.checked ? 'first_frame' : 'auto';
@@ -15683,6 +15693,7 @@ class EntregaApp {
       try {
         const savedSettings = await window.API.saveSettings({
           authorName,
+          shareDescription,
           defaultViewMode,
           videoCoverMode,
           defaultColor,
@@ -15705,6 +15716,7 @@ class EntregaApp {
           if (!this.data.settings) this.data.settings = {};
           this.data.settings.authorName = authorName;
           this.data.settings.authorNameCustomized = true;
+          this.data.settings.shareDescription = shareDescription;
           this.data.settings.defaultViewMode = defaultViewMode;
           this.data.settings.videoCoverMode = videoCoverMode;
           this.data.settings.defaultColor = defaultColor;

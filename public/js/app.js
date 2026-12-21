@@ -15569,17 +15569,6 @@ class EntregaApp {
       }
     });
 
-    // Action 4.5: Remover da Categoria (remove apenas o atalho/favorito, NUNCA apaga o link do cliente)
-    const btnRemoveFromCategory = document.getElementById('ctxBtnRemoveFromCategory');
-    btnRemoveFromCategory?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const item = this.activeUniversalContextItem;
-      this.closeUniversalContextMenu();
-      if (item && item.parentCategoryId && item.categoryItemKey) {
-        this.removeItemFromCategory(item.parentCategoryId, item.categoryItemKey, item.title || item.name || 'Item');
-      }
-    });
-
     // Action 5: Desativar Link do Cliente {apenas diretórios fora de categorias} [mantém no Google Drive]
     const btnRemoveCloud = document.getElementById('ctxBtnRemoveCloud');
     btnRemoveCloud?.addEventListener('click', (e) => {
@@ -15791,12 +15780,6 @@ class EntregaApp {
         const isArchived = Boolean(ctxItem.item && ctxItem.item.archived);
         txtArchive.textContent = isArchived ? 'Desarquivar' : 'Arquivar';
       }
-    }
-
-    // Remover da Categoria: visível quando o item está dentro de uma Categoria (apenas remove o favorito, sem quebrar links)
-    const btnRemoveFromCategory = document.getElementById('ctxBtnRemoveFromCategory');
-    if (btnRemoveFromCategory) {
-      btnRemoveFromCategory.style.display = (isAuthor && Boolean(ctxItem.parentCategoryId && ctxItem.categoryItemKey)) ? 'flex' : 'none';
     }
 
     // Desativar Link do Cliente: Visível APENAS para diretórios fora de categorias e exclusivo do Autor

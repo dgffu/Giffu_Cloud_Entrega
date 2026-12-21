@@ -2097,15 +2097,11 @@ class EntregaApp {
     `;
   }
 
-  buildMosaicHeroHeaderHtml(gData) {
+  collectMosaicHeroSlideUrls(gData) {
+    if (!gData || !gData.proj) return [];
     const { proj, currentFolder, scopedFolder } = gData;
     const cust = this.getEffectiveCustomization(proj, currentFolder || scopedFolder || null);
-    const heroTitle = (scopedFolder && (scopedFolder.customTitle || scopedFolder.name))
-      || (proj.customTitle || proj.name);
-    const heroSubtitle = (scopedFolder && scopedFolder.customSubtitle)
-      || (proj.customSubtitle || '');
 
-    // Coleta fotos (ou capas de vídeos se não houver fotos) desbloqueadas para o slideshow aleatório
     const scopeRootId = (currentFolder && currentFolder.id) || (scopedFolder && scopedFolder.id) || null;
     let pool = [];
     if (scopeRootId) {
@@ -2121,7 +2117,6 @@ class EntregaApp {
       slideCandidates = pool.filter(v => this.getItemType(v) === 'video' && (v.customThumbnailUrl || v.driveFileId));
     }
 
-    // Se houver uma foto definida pelo administrador como "Capa da Galeria", ela entra em primeiro lugar
     const coverPhotoId = cust.coverPhotoId || proj.coverPhotoId || '';
     const coverPhotoObj = coverPhotoId
       ? (proj.videos || []).find(v => v.id === coverPhotoId && !this.isVideoLockedForClient(v, proj))
@@ -2152,17 +2147,39 @@ class EntregaApp {
         if (src) slideUrls.push(src);
       }
     }
+    return slideUrls;
+  }
 
+  buildMosaicHeroHeaderHtml(gData) {
+    const { proj, currentFolder, scopedFolder } = gData;
+    const cust = this.getEffectiveCustomization(proj, currentFolder || scopedFolder || null);
+    const heroTitle = (scopedFolder && (scopedFolder.customTitle || scopedFolder.name))
+      || (proj.customTitle || proj.name);
+    const heroSubtitle = (scopedFolder && scopedFolder.customSubtitle)
+      || (proj.customSubtitle || '');
+
+    const slideUrls = this.collectMosaicHeroSlideUrls(gData);
     this._activeHeroSlideUrls = slideUrls;
+    this._heroShowingA = true;
+
     const firstSlide = slideUrls[0] || '';
     const secondSlide = slideUrls[1] || firstSlide;
+    const prevSlide = this._currentDisplayedHeroSlideUrl || '';
+    const shouldSmoothEnterFromPrev = Boolean(prevSlide && firstSlide && prevSlide !== firstSlide);
+
+    const initialSlideA = shouldSmoothEnterFromPrev ? prevSlide : firstSlide;
+    const initialSlideB = shouldSmoothEnterFromPrev ? firstSlide : secondSlide;
+    this._heroPendingInitialCrossfadeUrl = shouldSmoothEnterFromPrev ? firstSlide : null;
+    if (firstSlide && !shouldSmoothEnterFromPrev) {
+      this._currentDisplayedHeroSlideUrl = firstSlide;
+    }
 
     return `
       <section class="mosaic-editorial-hero" id="mosaicEditorialHero">
         <div class="mosaic-hero-slideshow" id="mosaicHeroSlideshow" aria-hidden="true">
-          ${firstSlide ? `
-            <div class="mosaic-hero-slide is-visible" id="mosaicHeroSlideA" style="background-image: url('${firstSlide.replace(/'/g, "\\'")}');"></div>
-            <div class="mosaic-hero-slide" id="mosaicHeroSlideB" style="background-image: url('${secondSlide.replace(/'/g, "\\'")}');"></div>
+          ${initialSlideA ? `
+            <div class="mosaic-hero-slide is-visible" id="mosaicHeroSlideA" style="background-image: url('${initialSlideA.replace(/'/g, "\\'")}');"></div>
+            <div class="mosaic-hero-slide" id="mosaicHeroSlideB" style="background-image: url('${initialSlideB.replace(/'/g, "\\'")}');"></div>
           ` : ''}
         </div>
         <div class="mosaic-hero-fade-overlay" aria-hidden="true"></div>
@@ -2180,20 +2197,100 @@ class EntregaApp {
     `;
   }
 
-  initMosaicHeroSlideshow(container) {
+  transitionMosaicHeroSlideshow(container, gData) {
+    const root = container || document;
+    const slideA = root.querySelector('#mosaicHeroSlideA');
+    const slideB = root.querySelector('#mosaicHeroSlideB');
+    if (!slideA || !slideB) return;
+
+    const newUrls = this.collectMosaicHeroSlideUrls(gData);
+    this._activeHeroSlideUrls = newUrls;
+
+    if (this._heroSlideshowTimer) {
+      clearInterval(this._heroSlideshowTimer);
+      this._heroSlideshowTimer = null;
+    }
+
+    const targetUrl = newUrls[0] || '';
+    if (!targetUrl) {
+      slideA.classList.remove('is-visible');
+      slideB.classList.remove('is-visible');
+      this._currentDisplayedHeroSlideUrl = '';
+      return;
+    }
+
+    const doSwap = () => {
+      if (!document.body.contains(slideA)) return;
+      const showingA = this._heroShowingA !== false;
+      const incoming = showingA ? slideB : slideA;
+      const outgoing = showingA ? slideA : slideB;
+      incoming.style.backgroundImage = `url('${targetUrl.replace(/'/g, "\\'")}')`;
+      incoming.classList.remove('is-visible');
+      void incoming.offsetWidth;
+      incoming.classList.add('is-visible');
+      outgoing.classList.remove('is-visible');
+      this._heroShowingA = !showingA;
+      this._currentDisplayedHeroSlideUrl = targetUrl;
+      this.initMosaicHeroSlideshow(root, { keepActiveLayer: true });
+    };
+
+    if (this._currentDisplayedHeroSlideUrl === targetUrl) {
+      this.initMosaicHeroSlideshow(root, { keepActiveLayer: true });
+      return;
+    }
+
+    let swapped = false;
+    const triggerOnce = () => {
+      if (swapped) return;
+      swapped = true;
+      doSwap();
+    };
+    const preloader = new Image();
+    preloader.onload = triggerOnce;
+    preloader.onerror = triggerOnce;
+    preloader.src = targetUrl;
+    setTimeout(triggerOnce, 350);
+  }
+
+  initMosaicHeroSlideshow(container, { keepActiveLayer = false } = {}) {
     if (this._heroSlideshowTimer) {
       clearInterval(this._heroSlideshowTimer);
       this._heroSlideshowTimer = null;
     }
     const urls = this._activeHeroSlideUrls || [];
-    if (urls.length <= 1) return;
-
     const slideA = (container || document).querySelector('#mosaicHeroSlideA');
     const slideB = (container || document).querySelector('#mosaicHeroSlideB');
     if (!slideA || !slideB) return;
 
+    if (!keepActiveLayer) {
+      this._heroShowingA = slideA.classList.contains('is-visible') || !slideB.classList.contains('is-visible');
+    }
+
+    // Se acabou de montar o hero vindo de outra pasta, faz fade suave da foto anterior para a nova
+    if (this._heroPendingInitialCrossfadeUrl) {
+      const pendingUrl = this._heroPendingInitialCrossfadeUrl;
+      this._heroPendingInitialCrossfadeUrl = null;
+      const preloader = new Image();
+      const applySwap = () => {
+        if (!document.body.contains(slideA)) return;
+        const incoming = this._heroShowingA ? slideB : slideA;
+        const outgoing = this._heroShowingA ? slideA : slideB;
+        incoming.style.backgroundImage = `url('${pendingUrl.replace(/'/g, "\\'")}')`;
+        incoming.classList.remove('is-visible');
+        void incoming.offsetWidth;
+        incoming.classList.add('is-visible');
+        outgoing.classList.remove('is-visible');
+        this._heroShowingA = !this._heroShowingA;
+        this._currentDisplayedHeroSlideUrl = pendingUrl;
+      };
+      preloader.onload = applySwap;
+      preloader.onerror = applySwap;
+      preloader.src = pendingUrl;
+    }
+
+    if (urls.length <= 1) return;
+
     let currentIdx = 0;
-    let showingA = true;
 
     this._heroSlideshowTimer = setInterval(() => {
       if (!document.body.contains(slideA)) {
@@ -2206,12 +2303,15 @@ class EntregaApp {
       const preloader = new Image();
       preloader.onload = () => {
         if (!document.body.contains(slideA)) return;
-        const incoming = showingA ? slideB : slideA;
-        const outgoing = showingA ? slideA : slideB;
+        const incoming = this._heroShowingA ? slideB : slideA;
+        const outgoing = this._heroShowingA ? slideA : slideB;
         incoming.style.backgroundImage = `url('${nextUrl.replace(/'/g, "\\'")}')`;
+        incoming.classList.remove('is-visible');
+        void incoming.offsetWidth;
         incoming.classList.add('is-visible');
         outgoing.classList.remove('is-visible');
-        showingA = !showingA;
+        this._heroShowingA = !this._heroShowingA;
+        this._currentDisplayedHeroSlideUrl = nextUrl;
         currentIdx = nextIdx;
       };
       preloader.src = nextUrl;
@@ -7693,6 +7793,11 @@ class EntregaApp {
         window.history.pushState({}, '', targetUrl);
         if (this.galleryViewMode === 'columns') {
           this.updateGalleryDynamicArea(container);
+        } else if (gData.isClientMosaic && container.querySelector('#mosaicEditorialHero')) {
+          this._skipNextHeroRestart = true;
+          this.updateGalleryDynamicArea(container);
+          this._skipNextHeroRestart = false;
+          this.transitionMosaicHeroSlideshow(container, this.getGalleryData());
         } else {
           this.render();
         }
@@ -9706,7 +9811,7 @@ class EntregaApp {
     document.getElementById('btnResetGallerySearch')?.addEventListener('click', clearGallerySearch);
     document.getElementById('btnEmptyResetSearch')?.addEventListener('click', clearGallerySearch);
 
-    // Guia "Todas" no modo mosaico (volta para raiz/escopo mantendo as guias no topo)
+    // Guia "Todas" no modo mosaico (volta para raiz/escopo mantendo as guias no topo e faz fade suave no cabeçalho)
     container.querySelectorAll('.mosaic-all-tab').forEach(allTab => {
       allTab.addEventListener('click', () => {
         this.gallerySearchQuery = '';
@@ -9720,7 +9825,14 @@ class EntregaApp {
           ? `/${(scopedObj && (scopedObj.customUrl || scopedObj.shortCode)) || proj.customUrl || proj.shortCode || proj.slug}`
           : `/author?project=${proj.id}`;
         window.history.pushState({}, '', targetUrl);
-        this.render();
+        if (container.querySelector('#mosaicEditorialHero')) {
+          this._skipNextHeroRestart = true;
+          this.updateGalleryDynamicArea(container);
+          this._skipNextHeroRestart = false;
+          this.transitionMosaicHeroSlideshow(container, this.getGalleryData());
+        } else {
+          this.render();
+        }
       });
     });
 
@@ -9777,6 +9889,11 @@ class EntregaApp {
         }
         if (this.galleryViewMode === 'columns') {
           this.updateGalleryDynamicArea(container);
+        } else if (gData.isClientMosaic && container.querySelector('#mosaicEditorialHero')) {
+          this._skipNextHeroRestart = true;
+          this.updateGalleryDynamicArea(container);
+          this._skipNextHeroRestart = false;
+          this.transitionMosaicHeroSlideshow(container, this.getGalleryData());
         } else {
           this.render();
         }
@@ -9910,7 +10027,9 @@ class EntregaApp {
     // Client & Author Mosaic: exact container width reflow via ResizeObserver, universal natural aspect ratio measurement & slideshow
     this.cleanupMosaicListeners();
     if (gData.isClientMosaic) {
-      this.initMosaicHeroSlideshow(container);
+      if (!this._skipNextHeroRestart) {
+        this.initMosaicHeroSlideshow(container);
+      }
       const mosaicEl = container.querySelector('#clientPhotoMosaic');
       if (mosaicEl) {
         if (!this._measuredPhotoRatios) this._measuredPhotoRatios = new Map();
@@ -11302,6 +11421,7 @@ class EntregaApp {
           if (nextItems.length > 0) {
             this._columnsFocusedColType = nextCol.getAttribute("data-col-type") || null;
             this._columnsFocusedColIndex = parseInt(nextCol.getAttribute("data-col-index") || "0", 10);
+            this._columnsFocusedColIndex = parseInt(nextCol.getAttribute("data-col-index") || "0", 10);
             const alreadySelected = nextCol.querySelector(".macos-col-item.active") || nextCol.querySelector(".macos-col-item.in-path");
             const targetItem = alreadySelected || nextItems[0];
             targetItem.focus();
@@ -11642,8 +11762,9 @@ class EntregaApp {
               <span>Criar Link</span>
             </button>
           ` : `
-            <button class="icon-action-btn" id="btnCopyVideoLink" title="Copiar link direto d${isAudio ? 'o áudio' : (isImage ? 'a foto' : (isOtherFile ? 'o arquivo' : 'o vídeo'))}: .../${effectiveFileCode}" aria-label="Copiar link">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+            <button class="icon-action-btn ${!this.isClientMode ? 'btn-copy-link-pill' : ''}" id="btnCopyVideoLink" title="Copiar link direto d${isAudio ? 'o áudio' : (isImage ? 'a foto' : (isOtherFile ? 'o arquivo' : 'o vídeo'))}: .../${effectiveFileCode}">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+              ${!this.isClientMode ? '<span>Copiar Link</span>' : ''}
             </button>
           `) : ''}
 

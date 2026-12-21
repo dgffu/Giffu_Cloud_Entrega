@@ -13207,17 +13207,6 @@ class EntregaApp {
       window.showToast('Arquivo indisponível para download', 'error');
       return;
     }
-    const estBytes = this.getItemEstimatedBytes(file);
-    if (estBytes > 0) {
-      const spaceCheck = await this.checkDiskSpaceAvailability(estBytes);
-      if (spaceCheck.checked && !spaceCheck.enough) {
-        window.showAppAlert(
-          `Espaço em disco insuficiente para baixar este arquivo.\n\nNecessário: ${this.formatBytes(estBytes)}\nDisponível estimado: ${this.formatBytes(spaceCheck.freeBytes)}`,
-          'Espaço Insuficiente'
-        );
-        return;
-      }
-    }
 
     const proj = this.selectedProject || (this.data && this.data.projects ? this.data.projects.find(p => (p.videos || []).some(v => v.id === file.id)) : null);
     const downloadUrl = this.buildItemDownloadStreamUrl(file, proj);
@@ -13349,7 +13338,6 @@ class EntregaApp {
     }
     if (diskBanner) {
       diskBanner.style.display = 'none';
-      diskBanner.className = 'batch-disk-space-banner';
     }
 
     modal.classList.add('open');
@@ -13358,10 +13346,9 @@ class EntregaApp {
       || (typeof proj.password === 'string' ? proj.password : '')
       || '';
 
-    // Faz preflight de tamanho e verifica espaço em disco em paralelo
-    let latestDiskCheck = await this.checkDiskSpaceAvailability(estimatedTotalBytes);
+    // Faz preflight de tamanho real dos arquivos
     if (window.API && typeof window.API.downloadPreflight === 'function') {
-      window.API.downloadPreflight(proj.id, targetItems.map(i => i.id), pwd).then(async (pf) => {
+      window.API.downloadPreflight(proj.id, targetItems.map(i => i.id), pwd).then((pf) => {
         if (pf && Number(pf.totalBytes) > 0) {
           const sizeMap = new Map((pf.items || []).map(x => [x.id, Number(x.sizeBytes) || 0]));
           targetItems.forEach(it => {
@@ -13371,46 +13358,14 @@ class EntregaApp {
           });
           estimatedTotalBytes = Number(pf.totalBytes);
           updateSelectionInfoHtml(estimatedTotalBytes);
-          latestDiskCheck = await this.checkDiskSpaceAvailability(estimatedTotalBytes);
-          renderDiskBanner(latestDiskCheck);
         }
       }).catch(() => {});
     }
 
-    const renderDiskBanner = (chk) => {
-      if (!diskBanner) return;
-      if (chk && chk.checked && !chk.enough) {
-        diskBanner.className = 'batch-disk-space-banner is-insufficient';
-        diskBanner.innerHTML = `
-          <span><strong>Espaço em disco insuficiente:</strong> necessário ${this.formatBytes(chk.requiredBytes)}, disponível ${this.formatBytes(chk.freeBytes)}.</span>
-        `;
-        diskBanner.style.display = 'flex';
-      } else if (chk && chk.checked && chk.freeBytes) {
-        diskBanner.className = 'batch-disk-space-banner is-ok';
-        diskBanner.innerHTML = `
-          <span>Espaço em disco verificado (${this.formatBytes(chk.freeBytes)} livres)</span>
-        `;
-        diskBanner.style.display = 'flex';
-      } else {
-        diskBanner.style.display = 'none';
-      }
-    };
-    renderDiskBanner(latestDiskCheck);
-
-    // Option 1: .ZIP Download (mantém o formato atual + verificação prévia de espaço em disco)
+    // Option 1: .ZIP Download
     const btnZip = document.getElementById('btnOptionDownloadZip');
     if (btnZip) {
       btnZip.onclick = async () => {
-        const spaceCheck = await this.checkDiskSpaceAvailability(estimatedTotalBytes);
-        if (spaceCheck.checked && !spaceCheck.enough) {
-          renderDiskBanner(spaceCheck);
-          window.showAppAlert(
-            `Não há espaço em disco suficiente para baixar os arquivos selecionados.\n\nEspaço necessário: ${this.formatBytes(estimatedTotalBytes)}\nEspaço disponível: ${this.formatBytes(spaceCheck.freeBytes)}`,
-            'Espaço em Disco Insuficiente'
-          );
-          return;
-        }
-
         let zipUrl = `/api/projects/${proj.id}/download-zip`;
         const params = [];
         if (hasSelection) {
@@ -13453,16 +13408,6 @@ class EntregaApp {
     const btnLoose = document.getElementById('btnOptionDownloadLoose');
     if (btnLoose) {
       btnLoose.onclick = async () => {
-        // Usa o resultado já verificado ao abrir o modal para NÃO perder o user-gesture exigido por showDirectoryPicker()
-        if (latestDiskCheck && latestDiskCheck.checked && !latestDiskCheck.enough) {
-          renderDiskBanner(latestDiskCheck);
-          window.showAppAlert(
-            `Não há espaço em disco suficiente para baixar os arquivos selecionados.\n\nEspaço necessário: ${this.formatBytes(estimatedTotalBytes)}\nEspaço disponível: ${this.formatBytes(latestDiskCheck.freeBytes)}`,
-            'Espaço em Disco Insuficiente'
-          );
-          return;
-        }
-
         const isMobileDevice = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent));
         let preselectedDirHandle = null;
 
@@ -13493,17 +13438,6 @@ class EntregaApp {
               return;
             }
           }
-        }
-
-        // Conferência final de espaço em disco após confirmação da pasta (ou antes do download no mobile)
-        const finalSpaceCheck = await this.checkDiskSpaceAvailability(estimatedTotalBytes);
-        if (finalSpaceCheck.checked && !finalSpaceCheck.enough) {
-          renderDiskBanner(finalSpaceCheck);
-          window.showAppAlert(
-            `Não há espaço em disco suficiente para baixar os arquivos selecionados.\n\nEspaço necessário: ${this.formatBytes(estimatedTotalBytes)}\nEspaço disponível: ${this.formatBytes(finalSpaceCheck.freeBytes)}`,
-            'Espaço em Disco Insuficiente'
-          );
-          return;
         }
 
         await this.downloadLooseFiles(proj, targetItems, modal, estimatedTotalBytes, preselectedDirHandle);

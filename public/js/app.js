@@ -1780,6 +1780,7 @@ class EntregaApp {
       return {
         mosaicEnabled: true,
         customTitle: '',
+        customSubtitle: '',
         displayHeroTitle: '',
         customLogoUrl: '',
         customTheme: 'dark',
@@ -1840,6 +1841,9 @@ class EntregaApp {
     const ownCustomTitle = activeFolder
       ? (activeFolder.customTitle || '')
       : (proj.customTitle || '');
+    const ownCustomSubtitle = activeFolder
+      ? (activeFolder.customSubtitle || '')
+      : (proj.customSubtitle || '');
     const displayHeroTitle = activeFolder
       ? (activeFolder.customTitle || activeFolder.name || proj.customTitle || proj.name)
       : (proj.customTitle || proj.name);
@@ -1849,6 +1853,7 @@ class EntregaApp {
     return {
       mosaicEnabled,
       customTitle: ownCustomTitle,
+      customSubtitle: ownCustomSubtitle,
       displayHeroTitle,
       customLogoUrl,
       customTheme,
@@ -2094,6 +2099,8 @@ class EntregaApp {
     const cust = this.getEffectiveCustomization(proj, currentFolder || scopedFolder || null);
     const heroTitle = (scopedFolder && (scopedFolder.customTitle || scopedFolder.name))
       || (proj.customTitle || proj.name);
+    const heroSubtitle = (scopedFolder && scopedFolder.customSubtitle)
+      || (proj.customSubtitle || '');
 
     // Coleta fotos (ou capas de vídeos se não houver fotos) desbloqueadas para o slideshow aleatório
     const scopeRootId = (currentFolder && currentFolder.id) || (scopedFolder && scopedFolder.id) || null;
@@ -2163,6 +2170,7 @@ class EntregaApp {
             </div>
           ` : ''}
           <h1 class="mosaic-hero-title">${this.escapeHtml(heroTitle)}</h1>
+          ${heroSubtitle ? `<p class="mosaic-hero-subtitle">${this.escapeHtml(heroSubtitle)}</p>` : ''}
           <div class="mosaic-hero-accent-line" aria-hidden="true"></div>
         </div>
       </section>
@@ -3627,6 +3635,7 @@ class EntregaApp {
 
     this._folderCustomizeDraft = {
       customTitle: folder.customTitle || '',
+      customSubtitle: folder.customSubtitle || '',
       customLogoUrl: folder.customLogoUrl || '',
       customLogoBase64: null,
       removeCustomLogo: false,
@@ -7530,9 +7539,15 @@ class EntregaApp {
       if (persistentTabs.length > 0) {
         const activeTabId = gData.currentLocationFolderId || null;
         subfoldersHtml = this.buildMosaicFoldersBarHtml(persistentTabs, proj, activeTabId, true);
-        // Se estiver dentro de uma pasta que possui subpastas próprias (e sem fotos soltas), mostra sub-guias abaixo
-        if (activeTabId && subfoldersAtLevel.length > 0 && subfoldersAtLevel[0].parentId === activeTabId) {
-          subfoldersHtml += `<div class="mosaic-subtabs-wrap">${this.buildMosaicFoldersBarHtml(subfoldersAtLevel, proj, activeTabId, false)}</div>`;
+        // Mantém as sub-guias da guia-pai visíveis enquanto o usuário estiver dentro dela ou de qualquer subpasta filha
+        if (activeTabId) {
+          const activeParentTab = persistentTabs.find(t => t.id === activeTabId || this.getDescendantFolderIds(proj, t.id).has(activeTabId));
+          if (activeParentTab) {
+            const childSubTabs = folders.filter(f => f.parentId === activeParentTab.id);
+            if (childSubTabs.length > 0) {
+              subfoldersHtml += `<div class="mosaic-subtabs-wrap">${this.buildMosaicFoldersBarHtml(childSubTabs, proj, activeTabId, false)}</div>`;
+            }
+          }
         }
       } else if (subfoldersAtLevel.length > 0) {
         subfoldersHtml = this.buildMosaicFoldersBarHtml(subfoldersAtLevel, proj, gData.currentLocationFolderId, false);
@@ -9116,6 +9131,7 @@ class EntregaApp {
     const hasCustom = Boolean(
       draft && (
         (draft.customTitle && draft.customTitle.trim()) ||
+        (draft.customSubtitle && draft.customSubtitle.trim()) ||
         (draft.customUrl && draft.customUrl.trim()) ||
         draft.customLogoBase64 ||
         (draft.customLogoUrl && !draft.removeCustomLogo) ||
@@ -9241,6 +9257,7 @@ class EntregaApp {
       if (!this._addProjCustomizeDraft) {
         this._addProjCustomizeDraft = {
           customTitle: '',
+          customSubtitle: '',
           customLogoUrl: '',
           customLogoBase64: null,
           removeCustomLogo: false,
@@ -9259,6 +9276,7 @@ class EntregaApp {
         const p = this.editingProject;
         this._editProjCustomizeDraft = {
           customTitle: p.customTitle || '',
+          customSubtitle: p.customSubtitle || '',
           customLogoUrl: p.customLogoUrl || '',
           customLogoBase64: null,
           removeCustomLogo: false,
@@ -9291,6 +9309,9 @@ class EntregaApp {
 
     const inputTitle = document.getElementById('inputCustomGalleryTitle');
     if (inputTitle) inputTitle.value = sourceDraft.customTitle || '';
+
+    const inputSubtitle = document.getElementById('inputCustomGallerySubtitle');
+    if (inputSubtitle) inputSubtitle.value = sourceDraft.customSubtitle || '';
 
     const radioDark = document.getElementById('radioCustomThemeDark');
     const radioLight = document.getElementById('radioCustomThemeLight');
@@ -13110,6 +13131,7 @@ class EntregaApp {
 
     this._addProjCustomizeDraft = {
       customTitle: '',
+      customSubtitle: '',
       customLogoUrl: '',
       customLogoBase64: null,
       removeCustomLogo: false,
@@ -13191,6 +13213,7 @@ class EntregaApp {
     }
     this._editProjCustomizeDraft = {
       customTitle: proj.customTitle || '',
+      customSubtitle: proj.customSubtitle || '',
       customLogoUrl: proj.customLogoUrl || '',
       customLogoBase64: null,
       removeCustomLogo: false,
@@ -15237,6 +15260,7 @@ class EntregaApp {
     document.getElementById('formCustomizeGallery')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const customTitle = (document.getElementById('inputCustomGalleryTitle')?.value || '').trim();
+      const customSubtitle = (document.getElementById('inputCustomGallerySubtitle')?.value || '').trim();
       const customTheme = document.getElementById('radioCustomThemeLight')?.checked ? 'light' : 'dark';
       const allowClientViewSwitch = Boolean(document.getElementById('checkCustomAllowViewSwitch')?.checked);
       const showPageHeader = Boolean(document.getElementById('checkCustomShowPageHeader')?.checked);
@@ -15245,6 +15269,7 @@ class EntregaApp {
 
       const updatedDraft = {
         customTitle,
+        customSubtitle,
         customTheme,
         allowClientViewSwitch,
         showPageHeader,
@@ -15326,6 +15351,7 @@ class EntregaApp {
           hideBrandName,
           photoMosaic,
           customTitle: custDraft.customTitle || '',
+          customSubtitle: custDraft.customSubtitle || '',
           customTheme: custDraft.customTheme || 'dark',
           allowClientViewSwitch: photoMosaic ? Boolean(custDraft.allowClientViewSwitch) : false,
           showPageHeader: Boolean(custDraft.showPageHeader === true),
@@ -15417,6 +15443,7 @@ class EntregaApp {
           hideBrandName,
           photoMosaic,
           customTitle: custDraft.customTitle !== undefined ? custDraft.customTitle : (targetProject.customTitle || ''),
+          customSubtitle: custDraft.customSubtitle !== undefined ? custDraft.customSubtitle : (targetProject.customSubtitle || ''),
           customTheme: custDraft.customTheme || targetProject.customTheme || 'dark',
           allowClientViewSwitch: photoMosaic ? Boolean(custDraft.allowClientViewSwitch) : false,
           showPageHeader: custDraft.showPageHeader !== undefined ? Boolean(custDraft.showPageHeader) : Boolean(targetProject.showPageHeader === true),
@@ -15593,6 +15620,7 @@ class EntregaApp {
 
         const extraCust = {
           customTitle: folderCustDraft.customTitle !== undefined ? folderCustDraft.customTitle : (folder.customTitle || ''),
+          customSubtitle: folderCustDraft.customSubtitle !== undefined ? folderCustDraft.customSubtitle : (folder.customSubtitle || ''),
           customTheme: folderCustDraft.customTheme || folder.customTheme || 'dark',
           allowClientViewSwitch: photoMosaic ? Boolean(folderCustDraft.allowClientViewSwitch) : false,
           showPageHeader: folderCustDraft.showPageHeader !== undefined ? Boolean(folderCustDraft.showPageHeader) : Boolean(folder.showPageHeader === true),
@@ -15611,6 +15639,7 @@ class EntregaApp {
         folder.allowShare = allowShare;
         folder.photoMosaic = photoMosaic;
         folder.customTitle = savedFol.customTitle !== undefined ? savedFol.customTitle : extraCust.customTitle;
+        folder.customSubtitle = savedFol.customSubtitle !== undefined ? savedFol.customSubtitle : extraCust.customSubtitle;
         folder.customTheme = savedFol.customTheme || extraCust.customTheme;
         folder.allowClientViewSwitch = Boolean(savedFol.allowClientViewSwitch ?? extraCust.allowClientViewSwitch);
         folder.showPageHeader = savedFol.showPageHeader !== undefined ? savedFol.showPageHeader : extraCust.showPageHeader;
@@ -15627,6 +15656,7 @@ class EntregaApp {
             allowShare,
             photoMosaic,
             customTitle: folder.customTitle,
+            customSubtitle: folder.customSubtitle,
             customTheme: folder.customTheme,
             allowClientViewSwitch: folder.allowClientViewSwitch,
             showPageHeader: folder.showPageHeader,

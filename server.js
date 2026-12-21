@@ -218,7 +218,7 @@ function applyMirror(target, draft) {
     if (f.password === undefined && prev.password) f.password = prev.password;
     if (f.color === undefined && prev.color) f.color = prev.color;
     if (f.photoMosaic === undefined && prev.photoMosaic !== undefined) f.photoMosaic = prev.photoMosaic;
-    ['customTitle', 'customLogoUrl', 'customTheme', 'allowClientViewSwitch', 'showPageHeader', 'customUrl', 'sortOrder', 'coverPhotoId'].forEach(k => {
+    ['customTitle', 'customSubtitle', 'customLogoUrl', 'customTheme', 'allowClientViewSwitch', 'showPageHeader', 'customUrl', 'sortOrder', 'coverPhotoId'].forEach(k => {
       if (f[k] === undefined && prev[k] !== undefined) f[k] = prev[k];
     });
     f._prevOrder = (typeof prev.sortOrder === 'number') ? prev.sortOrder : prev._prevIdx;
@@ -414,6 +414,7 @@ function buildSafeClientPayload(req, { project, userDb, userId, type = 'project'
       shortCode: project.shortCode,
       customUrl: project.customUrl || '',
       customTitle: (lockedFolObj && lockedFolObj.customTitle) || project.customTitle || '',
+      customSubtitle: (lockedFolObj && lockedFolObj.customSubtitle) || project.customSubtitle || '',
       customLogoUrl: (lockedFolObj && lockedFolObj.customLogoUrl) || project.customLogoUrl || '',
       customTheme: (lockedFolObj && lockedFolObj.customTheme) || project.customTheme || 'dark',
       showPageHeader: (lockedFolObj && lockedFolObj.showPageHeader !== undefined)
@@ -734,7 +735,7 @@ app.delete('/api/accounts/:id', requireAuthor, (req, res) => {
 app.post('/api/projects', requireAuthor, async (req, res) => {
   const {
     name, year, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, category, divisionId,
-    customTitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64
+    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64
   } = req.body;
 
   if (!name) {
@@ -800,6 +801,7 @@ app.post('/api/projects', requireAuthor, async (req, res) => {
     hideBrandName: hideBrandName !== undefined ? Boolean(hideBrandName) : true,
     photoMosaic: photoMosaic !== undefined ? Boolean(photoMosaic) : true,
     customTitle: customTitle ? String(customTitle).trim() : '',
+    customSubtitle: customSubtitle ? String(customSubtitle).trim() : '',
     customTheme: (customTheme === 'light' || customTheme === 'dark') ? customTheme : 'dark',
     allowClientViewSwitch: Boolean(allowClientViewSwitch),
     showPageHeader: Boolean(showPageHeader),
@@ -867,7 +869,7 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
 
   const {
     name, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, year, category, divisionId, color,
-    customTitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64, removeCustomLogo
+    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64, removeCustomLogo
   } = req.body;
 
   if (customUrl !== undefined && String(customUrl).trim()) {
@@ -923,6 +925,7 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
   if (hideBrandName !== undefined) existing.hideBrandName = Boolean(hideBrandName);
   if (photoMosaic !== undefined) existing.photoMosaic = Boolean(photoMosaic);
   if (customTitle !== undefined) existing.customTitle = String(customTitle || '').trim();
+  if (customSubtitle !== undefined) existing.customSubtitle = String(customSubtitle || '').trim();
   if (customTheme !== undefined) existing.customTheme = (customTheme === 'light' || customTheme === 'dark') ? customTheme : 'dark';
   if (allowClientViewSwitch !== undefined) existing.allowClientViewSwitch = Boolean(allowClientViewSwitch);
   if (showPageHeader !== undefined) existing.showPageHeader = Boolean(showPageHeader);
@@ -1031,7 +1034,7 @@ app.put('/api/projects/:id/folders/:folderId/comments', requireAuthor, async (re
 
   const {
     allowComments, allowShare, name, hideBrandName, color, password, photoMosaic,
-    customTitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64, removeCustomLogo
+    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64, removeCustomLogo
   } = req.body;
 
   if (customUrl !== undefined && String(customUrl).trim()) {
@@ -1086,6 +1089,9 @@ app.put('/api/projects/:id/folders/:folderId/comments', requireAuthor, async (re
   }
   if (customTitle !== undefined) {
     folder.customTitle = String(customTitle || '').trim();
+  }
+  if (customSubtitle !== undefined) {
+    folder.customSubtitle = String(customSubtitle || '').trim();
   }
   if (customTheme !== undefined) {
     folder.customTheme = (customTheme === 'light' || customTheme === 'dark') ? customTheme : 'dark';

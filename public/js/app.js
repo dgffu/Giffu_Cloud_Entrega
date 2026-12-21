@@ -13531,7 +13531,7 @@ class EntregaApp {
     if (destLabelEl) {
       destLabelEl.textContent = rootDirHandle
         ? `Salvando direto em: ${rootDirHandle.name}/`
-        : 'Salvando em sequência na pasta Downloads (Safari/Firefox)';
+        : 'Salvando em sequência na pasta Downloads';
     }
 
     // Renderiza as linhas iniciais da fila

@@ -5586,13 +5586,19 @@ class EntregaApp {
     const renderCloudFolderBranch = (accountId, parentFolderId, section, depth = 0) => {
       const nodeKey = `${accountId}::${section}::${parentFolderId}`;
       const cache = this.sidebarTreeCache.get(nodeKey);
+      const loadingRowHtml = `
+        <div class="cloud-tree-status is-loading" style="padding-left: ${16 + depth * 12}px;">
+          <span class="cloud-pretty-spinner cloud-pretty-spinner-sm" aria-hidden="true"></span>
+          <span>Carregando...</span>
+        </div>
+      `;
       if (!cache) {
         // Inicia carregamento em streaming sob demanda para nós expandidos
         setTimeout(() => this.loadSidebarTreeNode(accountId, parentFolderId, section), 0);
-        return `<div class="cloud-tree-status" style="padding-left: ${16 + depth * 12}px;">Carregando...</div>`;
+        return loadingRowHtml;
       }
       if (cache.loading && cache.folders.length === 0) {
-        return `<div class="cloud-tree-status" style="padding-left: ${16 + depth * 12}px;">Carregando...</div>`;
+        return loadingRowHtml;
       }
       if (cache.error && cache.folders.length === 0) {
         return `<div class="cloud-tree-status is-error" style="padding-left: ${16 + depth * 12}px;" title="${this.escapeHtml(cache.error)}">Erro ao carregar</div>`;
@@ -8641,10 +8647,9 @@ class EntregaApp {
       if (subfoldersAtLevel.length === 0 && !isSearching) {
         if (proj._isLiveCloud && this.cloudBrowseState && this.cloudBrowseState.isStreaming) {
           itemsGridHtml = `
-            <div class="gallery-empty-state" style="padding: 48px 20px;">
-              <div class="btn-link-spinner" style="width: 24px; height: 24px; margin-bottom: 12px;"></div>
-              <h3>Carregando pasta em streaming...</h3>
-              <p>Buscando pastas e arquivos em <strong>${this.escapeHtml(currentLocationName)}</strong></p>
+            <div class="gallery-empty-state cloud-loading-state">
+              <div class="cloud-pretty-spinner" aria-hidden="true"></div>
+              <p class="cloud-loading-label">Carregando <strong>${this.escapeHtml(currentLocationName)}</strong>...</p>
             </div>
           `;
         } else {
@@ -9539,11 +9544,18 @@ class EntregaApp {
               `;
             }).join('')}
 
-            ${(subfolders.length === 0 && items.length === 0) ? `
-              <div class="macos-col-empty">
-                <span>${isSearching ? 'Nenhum resultado' : 'Pasta vazia'}</span>
-              </div>
-            ` : ''}
+            ${(subfolders.length === 0 && items.length === 0) ? (
+              (effectiveProj && effectiveProj._isLiveCloud && this.cloudBrowseState && this.cloudBrowseState.isStreaming) ? `
+                <div class="macos-col-empty macos-col-loading">
+                  <span class="cloud-pretty-spinner cloud-pretty-spinner-md" aria-hidden="true"></span>
+                  <span>Carregando...</span>
+                </div>
+              ` : `
+                <div class="macos-col-empty">
+                  <span>${isSearching ? 'Nenhum resultado' : 'Pasta vazia'}</span>
+                </div>
+              `
+            ) : ''}
           </div>
         </div>
       `;

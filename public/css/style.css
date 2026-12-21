@@ -11143,8 +11143,62 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
   font-style: italic;
 }
 
+.cloud-tree-status.is-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-style: normal;
+  color: var(--text-secondary);
+}
+
 .cloud-tree-status.is-error {
   color: #ef4444;
+}
+
+.cloud-pretty-spinner {
+  display: inline-block;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 84, 0, 0.16);
+  border-top-color: var(--brand-orange);
+  border-right-color: rgba(255, 84, 0, 0.55);
+  animation: giffu-spin 0.72s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite;
+  flex-shrink: 0;
+}
+
+.cloud-pretty-spinner-md {
+  width: 22px;
+  height: 22px;
+  border-width: 2px;
+}
+
+.cloud-pretty-spinner-sm {
+  width: 12px;
+  height: 12px;
+  border-width: 1.8px;
+}
+
+.cloud-loading-state {
+  padding: 56px 20px !important;
+  gap: 14px;
+}
+
+.cloud-loading-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.macos-col-empty.macos-col-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 16px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
 }
 
 /* Botões "Criar Link" e "Copiar Link" no modo autor */

@@ -11883,9 +11883,8 @@ class EntregaApp {
             <span>Baixar</span>
           </a>
           ${(!this.isClientMode || !this.isIsolatedFile) ? `
-            <button class="btn-secondary" id="btnBackToGrid">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
-              Voltar para Galeria
+            <button class="icon-action-btn" id="btnBackToGrid" title="Voltar para Galeria" aria-label="Voltar para Galeria">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
             </button>
           ` : ''}
         </div>

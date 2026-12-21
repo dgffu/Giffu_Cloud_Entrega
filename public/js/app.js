@@ -11905,27 +11905,21 @@ class EntregaApp {
     const playerMount = document.getElementById('customPlayerMount');
 
     if (isImage) {
+      document.body.classList.add('mobile-photo-viewer-static');
       const photos = (this.isClientMode && this.isIsolatedFile) ? [vid] : this.getPhotosInContainerFolder(vid, proj);
       const photoIndex = photos.findIndex(p => p.id === vid.id);
       const hasMultiplePhotos = (!this.isClientMode || !this.isIsolatedFile) && photos.length > 1;
       const isPsd = vid.subType === 'psd' || (vid.fileName && /\.psd$/i.test(vid.fileName));
       const isAi = vid.subType === 'ai' || (vid.fileName && /\.ai$/i.test(vid.fileName));
       const isDesign = isPsd || isAi;
-      const isNonNativeWebImg = /\.(heic|heif|tif|tiff|bmp|raw|cr2|nef|arw|dng|psd|ai)$/i.test(vid.fileName || vid.title || '');
       const initialDims = vid.dimensions || (vid.resolution && vid.resolution.includes('x') ? vid.resolution : (isDesign ? (isPsd ? 'PSD' : 'AI') : ''));
-      const effectivePhotoCust = this.getEffectiveCustomization(proj, fileFolder || null);
-      const useFastPhotoPreview = Boolean(effectivePhotoCust && effectivePhotoCust.fastPhotoPreview !== false);
-      const acctSuffix = (vid.accountId && vid.accountId !== 'primary-google')
-        ? `&accountId=${encodeURIComponent(vid.accountId)}`
-        : ((proj && proj.accountId && proj.accountId !== 'primary-google') ? `&accountId=${encodeURIComponent(proj.accountId)}` : '');
-      const imageSrc = (isDesign || isNonNativeWebImg || (useFastPhotoPreview && vid.driveFileId))
-        ? (vid.driveFileId ? `/api/stream/preview?drive=${encodeURIComponent(vid.driveFileId)}&size=2048${acctSuffix}` : (vid.previewUrl || vid.url))
-        : vid.url;
+      const imageSrc = this.getPhotoViewerSrc(vid, proj, fileFolder || null);
+      const instantThumbSrc = this.getPhotoInstantThumbSrc(vid, proj);
       const downloadLabel = isPsd ? 'Baixar PSD' : (isAi ? 'Baixar AI' : 'Baixar Foto');
 
       // Photo Lightbox & Viewer
       playerMount.innerHTML = `
-        <div class="custom-image-wrapper is-loading-photo" id="customImageWrapper">
+        <div class="custom-image-wrapper ${instantThumbSrc ? 'has-instant-thumb' : 'is-loading-photo'}" id="customImageWrapper">
           <div class="player-top-badge" id="photoTopBadge" style="opacity: 1; visibility: visible; display: flex; gap: 8px; align-items: center;">
             ${hasMultiplePhotos ? `<span id="photoIndexBadge" class="photo-index-pill">${photoIndex >= 0 ? photoIndex + 1 : 1} / ${photos.length}</span>` : ''}
             <span id="photoQualityLabel">${initialDims}</span>
@@ -11944,7 +11938,10 @@ class EntregaApp {
           </button>
           ` : ''}
 
-          <img class="custom-image-element" id="mainPhotoElement" src="${imageSrc}" decoding="async" alt="${this.escapeHtml(vid.title)}">
+          <div class="photo-stage-track" id="photoStageTrack">
+            ${instantThumbSrc ? `<img class="custom-image-thumb-bg" id="mainPhotoThumbBg" src="${instantThumbSrc}" alt="" aria-hidden="true">` : ''}
+            <img class="custom-image-element" id="mainPhotoElement" src="${imageSrc}" decoding="async" fetchpriority="high" alt="${this.escapeHtml(vid.title)}">
+          </div>
           <div class="image-overlay-controls custom-image-toolbar">
             ${showCommentsBtn ? `
             <button class="btn-image-action" id="btnPhotoToggleComments" title="Mostrar ou ocultar comentários">
@@ -11967,9 +11964,12 @@ class EntregaApp {
 
       const imgWrapper = document.getElementById('customImageWrapper');
       const mainPhoto = document.getElementById('mainPhotoElement');
+      const thumbBg = document.getElementById('mainPhotoThumbBg');
       if (mainPhoto) {
         const updateDims = () => {
           imgWrapper?.classList.remove('is-loading-photo');
+          mainPhoto.classList.add('is-loaded');
+          if (thumbBg) thumbBg.classList.add('is-hidden');
           if (!mainPhoto.naturalWidth) return;
           const dims = `${mainPhoto.naturalWidth}x${mainPhoto.naturalHeight}`;
           const badgeLabel = document.getElementById('photoQualityLabel');
@@ -11985,7 +11985,7 @@ class EntregaApp {
         mainPhoto.onerror = () => {
           if (vid.driveFileId && !mainPhoto.dataset.retriedPreview) {
             mainPhoto.dataset.retriedPreview = '1';
-            mainPhoto.src = `/api/stream/preview?drive=${vid.driveFileId}&size=1600`;
+            mainPhoto.src = `/api/stream/preview?drive=${encodeURIComponent(vid.driveFileId)}&size=1024`;
             return;
           }
           if (vid.thumbnailUrl && !mainPhoto.dataset.retriedThumb) {
@@ -11994,9 +11994,15 @@ class EntregaApp {
             return;
           }
           imgWrapper?.classList.remove('is-loading-photo');
+          mainPhoto.classList.add('is-loaded');
         };
         if (mainPhoto.complete && mainPhoto.naturalWidth) updateDims();
         else mainPhoto.addEventListener('load', updateDims);
+      }
+
+      // Pré-carrega fotos vizinhas imediatamente para que passar o dedo seja instantâneo
+      if (hasMultiplePhotos) {
+        this.preloadAdjacentPhotos(photos, photoIndex, proj);
       }
 
       const btnFs = document.getElementById('btnFullscreenPhoto');
@@ -12094,29 +12100,83 @@ class EntregaApp {
           this.navigatePhoto(1);
         });
 
-        // Touch swipe support for mobile/tablet
+        // Touch swipe suave acompanhando o dedo (página estática no mobile)
         if (imgWrapper) {
           let touchStartX = 0;
           let touchStartY = 0;
+          let currentDx = 0;
+          let isHorizontalSwipe = false;
+
           imgWrapper.addEventListener('touchstart', (e) => {
-            if (e.touches && e.touches.length === 1) {
-              touchStartX = e.touches[0].clientX;
-              touchStartY = e.touches[0].clientY;
-            }
+            if (!e.touches || e.touches.length !== 1) return;
+            touchStartX = e.touches[0].clientX;
+            touchStartY = e.touches[0].clientY;
+            currentDx = 0;
+            isHorizontalSwipe = false;
+            const stage = document.getElementById('photoStageTrack');
+            if (stage) stage.style.transition = 'none';
           }, { passive: true });
 
-          imgWrapper.addEventListener('touchend', (e) => {
-            if (e.changedTouches && e.changedTouches.length === 1) {
-              const diffX = e.changedTouches[0].clientX - touchStartX;
-              const diffY = e.changedTouches[0].clientY - touchStartY;
-              if (Math.abs(diffX) > 40 && Math.abs(diffX) > Math.abs(diffY) * 1.4) {
-                if (diffX > 0) {
-                  this.navigatePhoto(-1);
-                } else {
-                  this.navigatePhoto(1);
-                }
+          imgWrapper.addEventListener('touchmove', (e) => {
+            if (!e.touches || e.touches.length !== 1) return;
+            const dx = e.touches[0].clientX - touchStartX;
+            const dy = e.touches[0].clientY - touchStartY;
+            if (!isHorizontalSwipe && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+              isHorizontalSwipe = true;
+            }
+            if (isHorizontalSwipe) {
+              e.preventDefault();
+              currentDx = dx;
+              const stage = document.getElementById('photoStageTrack');
+              if (stage) {
+                stage.style.transform = `translate3d(${dx * 0.85}px, 0, 0)`;
+                stage.style.opacity = String(Math.max(0.55, 1 - Math.abs(dx) / 520));
               }
             }
+          }, { passive: false });
+
+          const resetStage = () => {
+            const stage = document.getElementById('photoStageTrack');
+            if (stage) {
+              stage.style.transition = 'transform 0.22s ease-out, opacity 0.22s ease-out';
+              stage.style.transform = 'translate3d(0, 0, 0)';
+              stage.style.opacity = '1';
+            }
+          };
+
+          imgWrapper.addEventListener('touchend', () => {
+            if (isHorizontalSwipe && Math.abs(currentDx) > 42) {
+              const dir = currentDx > 0 ? -1 : 1;
+              const stage = document.getElementById('photoStageTrack');
+              if (stage) {
+                stage.style.transition = 'transform 0.16s ease-out, opacity 0.16s ease-out';
+                stage.style.transform = `translate3d(${currentDx > 0 ? 110 : -110}px, 0, 0)`;
+                stage.style.opacity = '0';
+              }
+              setTimeout(() => {
+                this.navigatePhoto(dir);
+                const nextStage = document.getElementById('photoStageTrack');
+                if (nextStage) {
+                  nextStage.style.transition = 'none';
+                  nextStage.style.transform = `translate3d(${dir > 0 ? 40 : -40}px, 0, 0)`;
+                  nextStage.style.opacity = '0.35';
+                  void nextStage.offsetWidth;
+                  nextStage.style.transition = 'transform 0.22s ease-out, opacity 0.22s ease-out';
+                  nextStage.style.transform = 'translate3d(0, 0, 0)';
+                  nextStage.style.opacity = '1';
+                }
+              }, 130);
+            } else {
+              resetStage();
+            }
+            isHorizontalSwipe = false;
+            currentDx = 0;
+          }, { passive: true });
+
+          imgWrapper.addEventListener('touchcancel', () => {
+            resetStage();
+            isHorizontalSwipe = false;
+            currentDx = 0;
           }, { passive: true });
         }
       }
@@ -12419,6 +12479,7 @@ class EntregaApp {
   }
 
   cleanupPhotoFullscreen() {
+    document.body.classList.remove('mobile-photo-viewer-static');
     if (this.photoKeyHandler) {
       window.removeEventListener('keydown', this.photoKeyHandler);
       this.photoKeyHandler = null;
@@ -12428,6 +12489,56 @@ class EntregaApp {
       document.removeEventListener('webkitfullscreenchange', this.photoFsHandler);
       this.photoFsHandler = null;
     }
+  }
+
+  getPhotoInstantThumbSrc(photo, proj = this.selectedProject) {
+    if (!photo || !photo.driveFileId) return photo?.thumbnailUrl || '';
+    const acctSuffix = (photo.accountId && photo.accountId !== 'primary-google')
+      ? `&accountId=${encodeURIComponent(photo.accountId)}`
+      : ((proj && proj.accountId && proj.accountId !== 'primary-google') ? `&accountId=${encodeURIComponent(proj.accountId)}` : '');
+    return `/api/stream/preview?drive=${encodeURIComponent(photo.driveFileId)}&size=600${acctSuffix}`;
+  }
+
+  getPhotoViewerSrc(photo, proj = this.selectedProject, folderObj = null) {
+    if (!photo) return '';
+    const isPsd = photo.subType === 'psd' || (photo.fileName && /\.psd$/i.test(photo.fileName));
+    const isAi = photo.subType === 'ai' || (photo.fileName && /\.ai$/i.test(photo.fileName));
+    const isDesign = isPsd || isAi;
+    const isNonNativeWebImg = /\.(heic|heif|tif|tiff|bmp|raw|cr2|nef|arw|dng|psd|ai)$/i.test(photo.fileName || photo.title || '');
+    const targetFolder = folderObj || ((proj && proj.folders && (photo.driveFolderId || photo.folderId))
+      ? proj.folders.find(f => f.id === (photo.driveFolderId || photo.folderId)) || null
+      : null);
+    const cust = this.getEffectiveCustomization(proj, targetFolder);
+    const useFast = Boolean(cust && cust.fastPhotoPreview !== false);
+    const isMobileViewport = window.innerWidth <= 768;
+    const previewSize = isMobileViewport ? 1024 : 1600;
+    const acctSuffix = (photo.accountId && photo.accountId !== 'primary-google')
+      ? `&accountId=${encodeURIComponent(photo.accountId)}`
+      : ((proj && proj.accountId && proj.accountId !== 'primary-google') ? `&accountId=${encodeURIComponent(proj.accountId)}` : '');
+
+    if (isDesign || isNonNativeWebImg || (useFast && photo.driveFileId)) {
+      return photo.driveFileId
+        ? `/api/stream/preview?drive=${encodeURIComponent(photo.driveFileId)}&size=${previewSize}${acctSuffix}`
+        : (photo.previewUrl || photo.url);
+    }
+    return photo.url;
+  }
+
+  preloadAdjacentPhotos(photos, currentIndex, proj = this.selectedProject) {
+    if (!Array.isArray(photos) || photos.length <= 1 || currentIndex < 0) return;
+    const offsets = [1, -1, 2];
+    offsets.forEach(off => {
+      const idx = (currentIndex + off + photos.length) % photos.length;
+      if (idx === currentIndex) return;
+      const target = photos[idx];
+      if (!target) return;
+      const src = this.getPhotoViewerSrc(target, proj);
+      if (src) {
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = src;
+      }
+    });
   }
 
   getMediaContainerFolder(vid, proj = this.selectedProject) {
@@ -12575,25 +12686,20 @@ class EntregaApp {
       dlText.textContent = `${downloadLabel} ${sz ? `(${sz})` : (initialDims && initialDims.includes('x') ? `(${initialDims})` : '')}`;
     }
 
-    // Update Main Photo Element smoothly with loading spinner and race-condition protection
+    // Update Main Photo Element smoothly with instant cached thumb placeholder & adjacent preloading
     const mainPhoto = document.getElementById('mainPhotoElement');
+    const thumbBg = document.getElementById('mainPhotoThumbBg');
     if (mainPhoto) {
       const switchToken = (this._photoSwitchToken = (this._photoSwitchToken || 0) + 1);
-      const isNonNativeWebImg = /\.(heic|heif|tif|tiff|bmp|raw|cr2|nef|arw|dng|psd|ai)$/i.test(targetPhoto.fileName || targetPhoto.title || '');
-      const targetPhotoFolder = (proj && proj.folders && (targetPhoto.driveFolderId || targetPhoto.folderId))
-        ? proj.folders.find(f => f.id === (targetPhoto.driveFolderId || targetPhoto.folderId)) || null
-        : null;
-      const effectiveSwitchCust = this.getEffectiveCustomization(proj, targetPhotoFolder);
-      const useFastSwitchPreview = Boolean(effectiveSwitchCust && effectiveSwitchCust.fastPhotoPreview !== false);
-      const switchAcctSuffix = (targetPhoto.accountId && targetPhoto.accountId !== 'primary-google')
-        ? `&accountId=${encodeURIComponent(targetPhoto.accountId)}`
-        : ((proj && proj.accountId && proj.accountId !== 'primary-google') ? `&accountId=${encodeURIComponent(proj.accountId)}` : '');
-      const nextSrc = (isDesign || isNonNativeWebImg || (useFastSwitchPreview && targetPhoto.driveFileId))
-        ? (targetPhoto.driveFileId ? `/api/stream/preview?drive=${encodeURIComponent(targetPhoto.driveFileId)}&size=2048${switchAcctSuffix}` : (targetPhoto.previewUrl || targetPhoto.url))
-        : targetPhoto.url;
+      const nextSrc = this.getPhotoViewerSrc(targetPhoto, proj);
+      const nextThumb = this.getPhotoInstantThumbSrc(targetPhoto, proj);
 
-      imgWrapper.classList.add('is-loading-photo');
-      mainPhoto.style.opacity = '0.55';
+      if (thumbBg && nextThumb) {
+        thumbBg.classList.remove('is-hidden');
+        thumbBg.src = nextThumb;
+      }
+      imgWrapper.classList.toggle('is-loading-photo', !nextThumb);
+      mainPhoto.classList.remove('is-loaded');
       mainPhoto.alt = targetPhoto.title;
       delete mainPhoto.dataset.retriedPreview;
       delete mainPhoto.dataset.retriedThumb;
@@ -12602,7 +12708,8 @@ class EntregaApp {
       const updateDims = () => {
         if (this._photoSwitchToken !== switchToken) return;
         imgWrapper.classList.remove('is-loading-photo');
-        mainPhoto.style.opacity = '1';
+        mainPhoto.classList.add('is-loaded');
+        if (thumbBg) thumbBg.classList.add('is-hidden');
         if (!mainPhoto.naturalWidth) return;
         const dims = `${mainPhoto.naturalWidth}x${mainPhoto.naturalHeight}`;
         if (badgeLabel && (!targetPhoto.dimensions || !badgeLabel.textContent.includes('x'))) {
@@ -12618,7 +12725,7 @@ class EntregaApp {
         if (this._photoSwitchToken !== switchToken) return;
         if (targetPhoto.driveFileId && !mainPhoto.dataset.retriedPreview) {
           mainPhoto.dataset.retriedPreview = '1';
-          mainPhoto.src = `/api/stream/preview?drive=${targetPhoto.driveFileId}&size=1600`;
+          mainPhoto.src = `/api/stream/preview?drive=${encodeURIComponent(targetPhoto.driveFileId)}&size=1024`;
           return;
         }
         if (targetPhoto.thumbnailUrl && !mainPhoto.dataset.retriedThumb) {
@@ -12627,7 +12734,7 @@ class EntregaApp {
           return;
         }
         imgWrapper.classList.remove('is-loading-photo');
-        mainPhoto.style.opacity = '1';
+        mainPhoto.classList.add('is-loaded');
       };
 
       if (mainPhoto.complete && mainPhoto.naturalWidth) {
@@ -12635,6 +12742,9 @@ class EntregaApp {
       } else {
         mainPhoto.onload = updateDims;
       }
+
+      const allFolderPhotos = this.getPhotosInContainerFolder(targetPhoto, proj);
+      this.preloadAdjacentPhotos(allFolderPhotos, targetIndex, proj);
     }
 
     // Update comments controller for the newly active photo
@@ -12656,6 +12766,7 @@ class EntregaApp {
     if (!container || !commentsMount) return;
 
     if (this.commentsVisible) {
+      document.body.classList.remove('mobile-photo-viewer-static');
       container.classList.remove('comments-hidden');
       container.classList.add('comments-visible');
       if (btnToggle) {
@@ -12681,6 +12792,9 @@ class EntregaApp {
         }, 120);
       }
     } else {
+      if (this.currentView === 'client_player' && this.selectedVideo && this.getItemType(this.selectedVideo) === 'image') {
+        document.body.classList.add('mobile-photo-viewer-static');
+      }
       container.classList.add('comments-hidden');
       container.classList.remove('comments-visible');
       if (btnToggle) {

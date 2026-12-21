@@ -5353,6 +5353,8 @@ class EntregaApp {
   bindLiveBreadcrumbLinks(container) {
     if (!container) return;
     container.querySelectorAll('.live-cloud-crumb-link').forEach(link => {
+      if (link.dataset.liveCrumbBound === '1') return;
+      link.dataset.liveCrumbBound = '1';
       link.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -7171,7 +7173,10 @@ class EntregaApp {
       }
       if (ancestors.length > 0) {
         ancestors.forEach(a => {
-          if (a.id !== 'root') crumbs.push({ id: a.id, name: a.name, section: 'my_drive' });
+          const isDriveRootAlias = !a.parentId && /^(meu drive|my drive)$/i.test(String(a.name || '').trim());
+          if (a.id !== 'root' && !isDriveRootAlias) {
+            crumbs.push({ id: a.id, name: a.name, section: 'my_drive' });
+          }
         });
       } else if (st.folderId && st.folderId !== 'root') {
         crumbs.push({ id: st.folderId, name: proj.name || st.folderName || 'Pasta', section: st.section || 'my_drive' });
@@ -7653,7 +7658,7 @@ class EntregaApp {
       gallerySearchInput?.focus();
     });
 
-    container.querySelectorAll('.gallery-crumb-link').forEach(crumb => {
+    container.querySelectorAll('.gallery-crumb-link:not(.live-cloud-crumb-link)').forEach(crumb => {
       crumb.addEventListener('click', () => {
         const targetFid = crumb.getAttribute('data-folder-id');
         this.gallerySearchQuery = '';
@@ -11414,7 +11419,8 @@ class EntregaApp {
     const breadcrumbMount = container.querySelector('#galleryBreadcrumbMount');
     if (breadcrumbMount) {
       breadcrumbMount.innerHTML = this.renderGalleryBreadcrumbHtml(gData);
-      breadcrumbMount.querySelectorAll('.gallery-crumb-link').forEach(crumb => {
+      this.bindLiveBreadcrumbLinks(breadcrumbMount);
+      breadcrumbMount.querySelectorAll('.gallery-crumb-link:not(.live-cloud-crumb-link)').forEach(crumb => {
         crumb.addEventListener('click', () => {
           const targetFid = crumb.getAttribute('data-folder-id');
           this.gallerySearchQuery = '';

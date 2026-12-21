@@ -227,7 +227,7 @@ function applyMirror(target, draft) {
     if (f.password === undefined && prev.password) f.password = prev.password;
     if (f.color === undefined && prev.color) f.color = prev.color;
     if (f.photoMosaic === undefined && prev.photoMosaic !== undefined) f.photoMosaic = prev.photoMosaic;
-    ['customTitle', 'customSubtitle', 'customLogoUrl', 'customTheme', 'allowClientViewSwitch', 'showPageHeader', 'customUrl', 'sortOrder', 'coverPhotoId'].forEach(k => {
+    ['customTitle', 'customSubtitle', 'customLogoUrl', 'customTheme', 'allowClientViewSwitch', 'showPageHeader', 'fastPhotoPreview', 'customUrl', 'sortOrder', 'coverPhotoId'].forEach(k => {
       if (f[k] === undefined && prev[k] !== undefined) f[k] = prev[k];
     });
     f._prevOrder = (typeof prev.sortOrder === 'number') ? prev.sortOrder : prev._prevIdx;
@@ -429,6 +429,9 @@ function buildSafeClientPayload(req, { project, userDb, userId, type = 'project'
       showPageHeader: (lockedFolObj && lockedFolObj.showPageHeader !== undefined)
         ? Boolean(lockedFolObj.showPageHeader)
         : Boolean(project.showPageHeader),
+      fastPhotoPreview: (lockedFolObj && lockedFolObj.fastPhotoPreview !== undefined)
+        ? Boolean(lockedFolObj.fastPhotoPreview)
+        : (project.fastPhotoPreview !== false),
       allowClientViewSwitch: (lockedFolObj && lockedFolObj.allowClientViewSwitch !== undefined)
         ? lockedFolObj.allowClientViewSwitch
         : Boolean(project.allowClientViewSwitch),
@@ -1091,6 +1094,7 @@ app.post('/api/cloud/create-link', requireAuthor, async (req, res) => {
     customTheme: 'dark',
     allowClientViewSwitch: false,
     showPageHeader: false,
+    fastPhotoPreview: true,
     customUrl: '',
     isFile,
     isIsolatedFile: isFile,
@@ -1314,7 +1318,7 @@ app.post('/api/projects/:id/live-sync', requireAuthor, async (req, res) => {
 app.post('/api/projects', requireAuthor, async (req, res) => {
   const {
     name, year, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, category, divisionId,
-    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64
+    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, fastPhotoPreview, customUrl, customLogoBase64
   } = req.body;
 
   if (!name) {
@@ -1384,6 +1388,7 @@ app.post('/api/projects', requireAuthor, async (req, res) => {
     customTheme: (customTheme === 'light' || customTheme === 'dark') ? customTheme : 'dark',
     allowClientViewSwitch: Boolean(allowClientViewSwitch),
     showPageHeader: Boolean(showPageHeader),
+    fastPhotoPreview: fastPhotoPreview !== false,
     customUrl: customUrl ? storage.sanitizeCustomUrl(customUrl) : '',
     customLogoUrl: '',
     createdAt: new Date().toISOString(),
@@ -1448,7 +1453,7 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
 
   const {
     name, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, year, category, divisionId, color,
-    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64, removeCustomLogo
+    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, fastPhotoPreview, customUrl, customLogoBase64, removeCustomLogo
   } = req.body;
 
   if (customUrl !== undefined && String(customUrl).trim()) {
@@ -1508,6 +1513,7 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
   if (customTheme !== undefined) existing.customTheme = (customTheme === 'light' || customTheme === 'dark') ? customTheme : 'dark';
   if (allowClientViewSwitch !== undefined) existing.allowClientViewSwitch = Boolean(allowClientViewSwitch);
   if (showPageHeader !== undefined) existing.showPageHeader = Boolean(showPageHeader);
+  if (fastPhotoPreview !== undefined) existing.fastPhotoPreview = Boolean(fastPhotoPreview);
   if (customUrl !== undefined) existing.customUrl = customUrl ? storage.sanitizeCustomUrl(customUrl) : '';
   if (removeCustomLogo) {
     removeCustomLogoFile(existing.customLogoUrl);
@@ -1613,7 +1619,7 @@ app.put('/api/projects/:id/folders/:folderId/comments', requireAuthor, async (re
 
   const {
     allowComments, allowShare, name, hideBrandName, color, password, photoMosaic,
-    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, customUrl, customLogoBase64, removeCustomLogo
+    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, fastPhotoPreview, customUrl, customLogoBase64, removeCustomLogo
   } = req.body;
 
   if (customUrl !== undefined && String(customUrl).trim()) {
@@ -1680,6 +1686,9 @@ app.put('/api/projects/:id/folders/:folderId/comments', requireAuthor, async (re
   }
   if (showPageHeader !== undefined) {
     folder.showPageHeader = Boolean(showPageHeader);
+  }
+  if (fastPhotoPreview !== undefined) {
+    folder.fastPhotoPreview = Boolean(fastPhotoPreview);
   }
   if (customUrl !== undefined) {
     folder.customUrl = customUrl ? storage.sanitizeCustomUrl(customUrl) : '';

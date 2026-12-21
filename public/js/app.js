@@ -1789,6 +1789,7 @@ class EntregaApp {
         customTheme: 'dark',
         allowClientViewSwitch: false,
         showPageHeader: true,
+        fastPhotoPreview: true,
         customUrl: ''
       };
     }
@@ -1841,6 +1842,7 @@ class EntregaApp {
     const customTheme = resolveProp('customTheme', 'dark') === 'light' ? 'light' : 'dark';
     const allowClientViewSwitch = resolveBool('allowClientViewSwitch', false);
     const showPageHeader = resolveBool('showPageHeader', false);
+    const fastPhotoPreview = resolveBool('fastPhotoPreview', true);
     const ownCustomTitle = activeFolder
       ? (activeFolder.customTitle || '')
       : (proj.customTitle || '');
@@ -1862,6 +1864,7 @@ class EntregaApp {
       customTheme,
       allowClientViewSwitch,
       showPageHeader,
+      fastPhotoPreview,
       customUrl,
       coverPhotoId
     };
@@ -3750,6 +3753,9 @@ class EntregaApp {
       showPageHeader: typeof folder.showPageHeader === 'boolean'
         ? folder.showPageHeader
         : Boolean(proj && proj.showPageHeader === true),
+      fastPhotoPreview: typeof folder.fastPhotoPreview === 'boolean'
+        ? folder.fastPhotoPreview
+        : (proj ? proj.fastPhotoPreview !== false : true),
       customUrl: folder.customUrl || ''
     };
     this.updateCustomizeTriggerState('btnCustomizeEditFolder', this._folderCustomizeDraft);
@@ -10338,7 +10344,8 @@ class EntregaApp {
         (draft.customLogoUrl && !draft.removeCustomLogo) ||
         draft.customTheme === 'light' ||
         draft.allowClientViewSwitch === true ||
-        draft.showPageHeader === true
+        draft.showPageHeader === true ||
+        draft.fastPhotoPreview === false
       )
     );
     btn.classList.toggle('has-active-customization', hasCustom);
@@ -10465,6 +10472,7 @@ class EntregaApp {
           customTheme: 'dark',
           allowClientViewSwitch: false,
           showPageHeader: false,
+          fastPhotoPreview: true,
           customUrl: ''
         };
       }
@@ -10484,6 +10492,7 @@ class EntregaApp {
           customTheme: p.customTheme || 'dark',
           allowClientViewSwitch: Boolean(p.allowClientViewSwitch),
           showPageHeader: Boolean(p.showPageHeader === true),
+          fastPhotoPreview: p.fastPhotoPreview !== false,
           customUrl: p.customUrl || ''
         };
       }
@@ -10534,6 +10543,11 @@ class EntregaApp {
     const checkPageHeader = document.getElementById('checkCustomShowPageHeader');
     if (checkPageHeader) {
       checkPageHeader.checked = Boolean(sourceDraft.showPageHeader === true);
+    }
+
+    const checkFastPhotoPreview = document.getElementById('checkCustomFastPhotoPreview');
+    if (checkFastPhotoPreview) {
+      checkFastPhotoPreview.checked = sourceDraft.fastPhotoPreview !== false;
     }
 
     const prefixEl = document.getElementById('customUrlDomainPrefix');
@@ -11893,8 +11907,13 @@ class EntregaApp {
       const isDesign = isPsd || isAi;
       const isNonNativeWebImg = /\.(heic|heif|tif|tiff|bmp|raw|cr2|nef|arw|dng|psd|ai)$/i.test(vid.fileName || vid.title || '');
       const initialDims = vid.dimensions || (vid.resolution && vid.resolution.includes('x') ? vid.resolution : (isDesign ? (isPsd ? 'PSD' : 'AI') : ''));
-      const imageSrc = (isDesign || isNonNativeWebImg)
-        ? (vid.previewUrl || (vid.driveFileId ? `/api/stream/preview?drive=${vid.driveFileId}&size=2048` : vid.url))
+      const effectivePhotoCust = this.getEffectiveCustomization(proj, fileFolder || null);
+      const useFastPhotoPreview = Boolean(effectivePhotoCust && effectivePhotoCust.fastPhotoPreview !== false);
+      const acctSuffix = (vid.accountId && vid.accountId !== 'primary-google')
+        ? `&accountId=${encodeURIComponent(vid.accountId)}`
+        : ((proj && proj.accountId && proj.accountId !== 'primary-google') ? `&accountId=${encodeURIComponent(proj.accountId)}` : '');
+      const imageSrc = (isDesign || isNonNativeWebImg || (useFastPhotoPreview && vid.driveFileId))
+        ? (vid.driveFileId ? `/api/stream/preview?drive=${encodeURIComponent(vid.driveFileId)}&size=2048${acctSuffix}` : (vid.previewUrl || vid.url))
         : vid.url;
       const downloadLabel = isPsd ? 'Baixar PSD' : (isAi ? 'Baixar AI' : 'Baixar Foto');
 
@@ -12555,8 +12574,16 @@ class EntregaApp {
     if (mainPhoto) {
       const switchToken = (this._photoSwitchToken = (this._photoSwitchToken || 0) + 1);
       const isNonNativeWebImg = /\.(heic|heif|tif|tiff|bmp|raw|cr2|nef|arw|dng|psd|ai)$/i.test(targetPhoto.fileName || targetPhoto.title || '');
-      const nextSrc = (isDesign || isNonNativeWebImg)
-        ? (targetPhoto.previewUrl || (targetPhoto.driveFileId ? `/api/stream/preview?drive=${targetPhoto.driveFileId}&size=2048` : targetPhoto.url))
+      const targetPhotoFolder = (proj && proj.folders && (targetPhoto.driveFolderId || targetPhoto.folderId))
+        ? proj.folders.find(f => f.id === (targetPhoto.driveFolderId || targetPhoto.folderId)) || null
+        : null;
+      const effectiveSwitchCust = this.getEffectiveCustomization(proj, targetPhotoFolder);
+      const useFastSwitchPreview = Boolean(effectiveSwitchCust && effectiveSwitchCust.fastPhotoPreview !== false);
+      const switchAcctSuffix = (targetPhoto.accountId && targetPhoto.accountId !== 'primary-google')
+        ? `&accountId=${encodeURIComponent(targetPhoto.accountId)}`
+        : ((proj && proj.accountId && proj.accountId !== 'primary-google') ? `&accountId=${encodeURIComponent(proj.accountId)}` : '');
+      const nextSrc = (isDesign || isNonNativeWebImg || (useFastSwitchPreview && targetPhoto.driveFileId))
+        ? (targetPhoto.driveFileId ? `/api/stream/preview?drive=${encodeURIComponent(targetPhoto.driveFileId)}&size=2048${switchAcctSuffix}` : (targetPhoto.previewUrl || targetPhoto.url))
         : targetPhoto.url;
 
       imgWrapper.classList.add('is-loading-photo');
@@ -14455,6 +14482,7 @@ class EntregaApp {
       customTheme: 'dark',
       allowClientViewSwitch: false,
       showPageHeader: false,
+      fastPhotoPreview: true,
       customUrl: ''
     };
     this.updateCustomizeTriggerState('btnCustomizeNewProj', this._addProjCustomizeDraft);
@@ -14537,6 +14565,7 @@ class EntregaApp {
       customTheme: proj.customTheme || 'dark',
       allowClientViewSwitch: Boolean(proj.allowClientViewSwitch),
       showPageHeader: Boolean(proj.showPageHeader === true),
+      fastPhotoPreview: proj.fastPhotoPreview !== false,
       customUrl: proj.customUrl || ''
     };
     this.updateCustomizeTriggerState('btnCustomizeEditProj', this._editProjCustomizeDraft);
@@ -16752,6 +16781,9 @@ class EntregaApp {
       const customTheme = document.getElementById('radioCustomThemeLight')?.checked ? 'light' : 'dark';
       const allowClientViewSwitch = Boolean(document.getElementById('checkCustomAllowViewSwitch')?.checked);
       const showPageHeader = Boolean(document.getElementById('checkCustomShowPageHeader')?.checked);
+      const fastPhotoPreview = document.getElementById('checkCustomFastPhotoPreview')
+        ? Boolean(document.getElementById('checkCustomFastPhotoPreview').checked)
+        : true;
       const rawUrl = (document.getElementById('inputCustomGalleryUrl')?.value || '').trim();
       const st = this._workingLogoState || {};
 
@@ -16761,6 +16793,7 @@ class EntregaApp {
         customTheme,
         allowClientViewSwitch,
         showPageHeader,
+        fastPhotoPreview,
         customUrl: rawUrl,
         customLogoUrl: st.customLogoUrl || '',
         customLogoBase64: st.customLogoBase64 || null,
@@ -16843,6 +16876,7 @@ class EntregaApp {
           customTheme: custDraft.customTheme || 'dark',
           allowClientViewSwitch: photoMosaic ? Boolean(custDraft.allowClientViewSwitch) : false,
           showPageHeader: Boolean(custDraft.showPageHeader === true),
+          fastPhotoPreview: custDraft.fastPhotoPreview !== false,
           customUrl: custDraft.customUrl || '',
           customLogoBase64: custDraft.customLogoBase64 || undefined,
           year: currentYear
@@ -16935,6 +16969,7 @@ class EntregaApp {
           customTheme: custDraft.customTheme || targetProject.customTheme || 'dark',
           allowClientViewSwitch: photoMosaic ? Boolean(custDraft.allowClientViewSwitch) : false,
           showPageHeader: custDraft.showPageHeader !== undefined ? Boolean(custDraft.showPageHeader) : Boolean(targetProject.showPageHeader === true),
+          fastPhotoPreview: custDraft.fastPhotoPreview !== undefined ? Boolean(custDraft.fastPhotoPreview) : (targetProject.fastPhotoPreview !== false),
           customUrl: custDraft.customUrl !== undefined ? custDraft.customUrl : (targetProject.customUrl || '')
         };
         if (custDraft.removeCustomLogo) {
@@ -17112,6 +17147,7 @@ class EntregaApp {
           customTheme: folderCustDraft.customTheme || folder.customTheme || 'dark',
           allowClientViewSwitch: photoMosaic ? Boolean(folderCustDraft.allowClientViewSwitch) : false,
           showPageHeader: folderCustDraft.showPageHeader !== undefined ? Boolean(folderCustDraft.showPageHeader) : Boolean(folder.showPageHeader === true),
+          fastPhotoPreview: folderCustDraft.fastPhotoPreview !== undefined ? Boolean(folderCustDraft.fastPhotoPreview) : (folder.fastPhotoPreview !== false),
           customUrl: folderCustDraft.customUrl !== undefined ? folderCustDraft.customUrl : (folder.customUrl || '')
         };
         if (folderCustDraft.removeCustomLogo) {
@@ -17131,6 +17167,7 @@ class EntregaApp {
         folder.customTheme = savedFol.customTheme || extraCust.customTheme;
         folder.allowClientViewSwitch = Boolean(savedFol.allowClientViewSwitch ?? extraCust.allowClientViewSwitch);
         folder.showPageHeader = savedFol.showPageHeader !== undefined ? savedFol.showPageHeader : extraCust.showPageHeader;
+        folder.fastPhotoPreview = savedFol.fastPhotoPreview !== undefined ? savedFol.fastPhotoPreview : extraCust.fastPhotoPreview;
         folder.customUrl = savedFol.customUrl !== undefined ? savedFol.customUrl : extraCust.customUrl;
         if (savedFol.customLogoUrl !== undefined) folder.customLogoUrl = savedFol.customLogoUrl;
         folder.password = passwordToSave || null;
@@ -17148,6 +17185,7 @@ class EntregaApp {
             customTheme: folder.customTheme,
             allowClientViewSwitch: folder.allowClientViewSwitch,
             showPageHeader: folder.showPageHeader,
+            fastPhotoPreview: folder.fastPhotoPreview,
             customUrl: folder.customUrl,
             customLogoUrl: folder.customLogoUrl,
             password: passwordToSave || null,

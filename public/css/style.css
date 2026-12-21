@@ -9603,6 +9603,166 @@ body.client-boot-loading .client-initial-loader {
   color: #BD3F05 !important;
 }
 
+/* ==========================================================================
+   Visualização Editorial de Arquivos (Foto, Vídeo, Áudio, PDF, Outros & Senha)
+   quando a pasta raiz está configurada no modo Mosaico
+   ========================================================================== */
+.is-mosaic-editorial-detail {
+  --brand-orange: #BD3F05;
+  --brand-orange-hover: #A43604;
+  --brand-orange-subtle: rgba(189, 63, 5, 0.12);
+  --brand-orange-glow: rgba(189, 63, 5, 0.22);
+}
+
+.is-mosaic-editorial-detail .content-header-row {
+  padding-bottom: 16px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.is-mosaic-editorial-detail .project-heading,
+.is-mosaic-editorial-detail .breadcrumb-current,
+.is-mosaic-editorial-detail .file-showcase-title,
+.is-mosaic-editorial-detail .password-card-title,
+.is-mosaic-editorial-detail .comments-header h3 {
+  font-family: var(--font-editorial) !important;
+  font-weight: 300 !important;
+  letter-spacing: 0.02em;
+}
+
+.is-mosaic-editorial-detail .breadcrumb-current {
+  font-size: 22px;
+  color: var(--text-primary);
+}
+
+.is-mosaic-editorial-detail .breadcrumb-link {
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+  border-bottom: 1px solid transparent;
+  transition: color 0.18s ease, border-color 0.18s ease;
+}
+
+.is-mosaic-editorial-detail .breadcrumb-link:hover {
+  color: var(--text-primary);
+  border-bottom-color: #BD3F05;
+}
+
+/* Botões finos, retos, sem preenchimento constante, destaque sutil em #BD3F05 */
+.is-mosaic-editorial-detail .btn-primary,
+.is-mosaic-editorial-detail .btn-secondary,
+.is-mosaic-editorial-detail .icon-action-btn,
+.is-mosaic-editorial-detail .btn-image-action,
+.is-mosaic-editorial-detail .audio-action-btn,
+.is-mosaic-editorial-detail .file-download-main-btn {
+  border-radius: 1px !important;
+  background: transparent !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-strong) !important;
+  box-shadow: none !important;
+  font-weight: 400 !important;
+  letter-spacing: 0.03em;
+  transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease;
+}
+
+.is-mosaic-editorial-detail .btn-primary:hover,
+.is-mosaic-editorial-detail .btn-secondary:hover,
+.is-mosaic-editorial-detail .icon-action-btn:hover,
+.is-mosaic-editorial-detail .btn-image-action:hover,
+.is-mosaic-editorial-detail .audio-action-btn:hover,
+.is-mosaic-editorial-detail .file-download-main-btn:hover,
+.is-mosaic-editorial-detail .toggle-comments-btn.is-active {
+  border-color: #BD3F05 !important;
+  color: var(--text-primary) !important;
+  background: rgba(189, 63, 5, 0.06) !important;
+}
+
+.is-mosaic-editorial-detail .comments-badge {
+  border-radius: 1px !important;
+  background: transparent !important;
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary) !important;
+  font-weight: 500;
+}
+
+.is-mosaic-editorial-detail .comments-badge.has-unresolved {
+  border-color: #BD3F05 !important;
+  color: #BD3F05 !important;
+}
+
+/* Visualizador de Foto, Vídeo, Áudio, PDF e Outros Arquivos */
+.is-mosaic-editorial-detail .custom-image-wrapper,
+.is-mosaic-editorial-detail .custom-video-player,
+.is-mosaic-editorial-detail .video-player-container,
+.is-mosaic-editorial-detail .audio-player-card,
+.is-mosaic-editorial-detail .file-showcase-card,
+.is-mosaic-editorial-detail .pdf-viewer-container,
+.is-mosaic-editorial-detail .comments-panel,
+.is-mosaic-editorial-detail .password-card {
+  border-radius: 0px !important;
+  border: 1px solid var(--border-subtle) !important;
+  box-shadow: none !important;
+}
+
+.is-mosaic-editorial-detail .photo-viewer-actions-bar {
+  border-radius: 0px !important;
+  background: var(--bg-secondary) !important;
+  border-top: 1px solid var(--border-subtle) !important;
+}
+
+.is-mosaic-editorial-detail .photo-nav-btn {
+  border-radius: 1px !important;
+  background: rgba(18, 18, 18, 0.55) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  box-shadow: none !important;
+}
+
+.is-mosaic-editorial-detail .photo-nav-btn:hover {
+  border-color: #BD3F05 !important;
+  background: rgba(18, 18, 18, 0.78) !important;
+}
+
+.is-mosaic-editorial-detail .photo-counter-pill {
+  border-radius: 1px !important;
+  background: rgba(18, 18, 18, 0.55) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  letter-spacing: 0.08em;
+  font-size: 11.5px;
+}
+
+/* Player de Vídeo & Áudio: barra de progresso e controles em #BD3F05 */
+.is-mosaic-editorial-detail .timeline-progress,
+.is-mosaic-editorial-detail .progress-played,
+.is-mosaic-editorial-detail .volume-fill,
+.is-mosaic-editorial-detail .audio-progress-fill {
+  background-color: #BD3F05 !important;
+}
+
+.is-mosaic-editorial-detail .file-showcase-icon,
+.is-mosaic-editorial-detail .lock-icon-wrapper {
+  border-radius: 1px !important;
+  background: transparent !important;
+  border: 1px solid var(--border-subtle) !important;
+  color: #BD3F05 !important;
+}
+
+/* Inputs e comentários alinhados ao estilo editorial */
+.is-mosaic-editorial-detail .form-input,
+.is-mosaic-editorial-detail .comment-input,
+.is-mosaic-editorial-detail textarea {
+  border-radius: 1px !important;
+  background: transparent !important;
+  border: 1px solid var(--border-subtle) !important;
+}
+
+.is-mosaic-editorial-detail .form-input:focus,
+.is-mosaic-editorial-detail .comment-input:focus,
+.is-mosaic-editorial-detail textarea:focus {
+  border-color: #BD3F05 !important;
+  box-shadow: none !important;
+}
+
 /* Ocultar cabeçalho do app Cloud quando "Exibir cabeçalho da página" for desmarcado */
 body.client-hide-page-header .app-header,
 body.client-hide-page-header #themeToggleBtn,

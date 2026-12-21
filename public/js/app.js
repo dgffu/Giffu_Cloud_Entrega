@@ -10414,6 +10414,9 @@ class EntregaApp {
     } else if (vid.driveFolderId === proj.driveFolderId || !vid.folderPath) {
       this.currentFolderId = null;
     }
+    const isMosaicStyleEnabled = this.isPhotoMosaicEnabledForFolder(fileFolder, proj);
+    container.classList.toggle('is-mosaic-editorial-container', isMosaicStyleEnabled);
+    container.classList.toggle('is-mosaic-editorial-detail', isMosaicStyleEnabled);
     const itemType = this.getItemType(vid);
     const isVideo = itemType === 'video';
     const isAudio = itemType === 'audio';
@@ -11360,6 +11363,9 @@ class EntregaApp {
     if (!container) return;
 
     const proj = this.selectedProject || {};
+    const isMosaicStyleEnabled = this.isPhotoMosaicEnabledForFolder(null, proj);
+    container.classList.toggle('is-mosaic-editorial-container', isMosaicStyleEnabled);
+    container.classList.toggle('is-mosaic-editorial-detail', isMosaicStyleEnabled);
     const ctx = gateContext || {
       type: proj.lockedTargetType || 'project',
       targetName: proj.lockedTargetName || proj.title || '',

@@ -15569,13 +15569,24 @@ class EntregaApp {
       }
     });
 
-    // Action 5: Remover do Cloud {apenas diretórios} [mantém no Google Drive]
+    // Action 4.5: Remover da Categoria (remove apenas o atalho/favorito, NUNCA apaga o link do cliente)
+    const btnRemoveFromCategory = document.getElementById('ctxBtnRemoveFromCategory');
+    btnRemoveFromCategory?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const item = this.activeUniversalContextItem;
+      this.closeUniversalContextMenu();
+      if (item && item.parentCategoryId && item.categoryItemKey) {
+        this.removeItemFromCategory(item.parentCategoryId, item.categoryItemKey, item.title || item.name || 'Item');
+      }
+    });
+
+    // Action 5: Desativar Link do Cliente {apenas diretórios fora de categorias} [mantém no Google Drive]
     const btnRemoveCloud = document.getElementById('ctxBtnRemoveCloud');
     btnRemoveCloud?.addEventListener('click', (e) => {
       e.stopPropagation();
       const item = this.activeUniversalContextItem;
       this.closeUniversalContextMenu();
-      if (item && item.type === 'project') {
+      if (item && item.type === 'project' && !item.parentCategoryId) {
         this.openRemoveCloudModal(item);
       }
     });
@@ -15782,10 +15793,16 @@ class EntregaApp {
       }
     }
 
-    // Remover do Cloud: Visível APENAS para diretórios e exclusivo do Autor
+    // Remover da Categoria: visível quando o item está dentro de uma Categoria (apenas remove o favorito, sem quebrar links)
+    const btnRemoveFromCategory = document.getElementById('ctxBtnRemoveFromCategory');
+    if (btnRemoveFromCategory) {
+      btnRemoveFromCategory.style.display = (isAuthor && Boolean(ctxItem.parentCategoryId && ctxItem.categoryItemKey)) ? 'flex' : 'none';
+    }
+
+    // Desativar Link do Cliente: Visível APENAS para diretórios fora de categorias e exclusivo do Autor
     const btnRemoveCloud = document.getElementById('ctxBtnRemoveCloud');
     if (btnRemoveCloud) {
-      btnRemoveCloud.style.display = (isAuthor && ctxItem.type === 'project') ? 'flex' : 'none';
+      btnRemoveCloud.style.display = (isAuthor && ctxItem.type === 'project' && !ctxItem.parentCategoryId) ? 'flex' : 'none';
     }
 
     // Excluir do Drive (exclusivo do Autor):
@@ -15931,8 +15948,16 @@ class EntregaApp {
         } else if (ctxItem.type === 'project') {
           await window.API.updateProject(ctxItem.id, { color: finalHex });
         } else if (ctxItem.type === 'folder') {
+          if (!ctxItem.projectId || String(ctxItem.projectId).startsWith('live-')) {
+            window.showToast('Crie um link para esta pasta primeiro para personalizar a cor.', 'info');
+            return;
+          }
           await window.API.setFolderComments(ctxItem.projectId, ctxItem.id, ctxItem.item?.allowComments, null, undefined, undefined, finalHex);
         } else if (ctxItem.type === 'file') {
+          if (!ctxItem.projectId || String(ctxItem.projectId).startsWith('live-')) {
+            window.showToast('Crie um link para este item primeiro para personalizar a cor.', 'info');
+            return;
+          }
           await window.API.setVideoComments(ctxItem.projectId, ctxItem.id, ctxItem.item?.allowComments, null, undefined, undefined, finalHex);
         }
       } catch (err) {
@@ -16005,6 +16030,11 @@ class EntregaApp {
 
     const nameEl = document.getElementById('removeCloudProjName');
     if (nameEl) nameEl.textContent = `"${ctxItem.title}"`;
+    const linkPreviewEl = document.getElementById('removeCloudLinkPreview');
+    if (linkPreviewEl) {
+      const code = ctxItem.item && (ctxItem.item.customUrl || ctxItem.item.shortCode);
+      linkPreviewEl.textContent = code ? `(/${code})` : '';
+    }
 
     modal.classList.add('open');
   }

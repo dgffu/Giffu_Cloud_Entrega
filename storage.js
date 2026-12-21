@@ -120,7 +120,9 @@ function writeJsonFileSecure(filePath, data) {
   const jsonStr = JSON.stringify(data);
   const envelope = encryptPayload(data);
   const serializedEnvelope = JSON.stringify(envelope, null, 2);
-  fs.writeFileSync(filePath, serializedEnvelope, { encoding: 'utf8', mode: 0o600 });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, serializedEnvelope, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
   try { fs.chmodSync(filePath, 0o600); } catch (e) {}
   try {
     const stat = fs.statSync(filePath);
@@ -437,11 +439,12 @@ function ensureShortCodesForUserDb(userId, userDb, shortlinksMap) {
     }
 
     // 2. Subpastas (7 a 9 caracteres dependendo da profundidade)
+    // IMPORTANTE: Nunca regenera um shortCode válido existente (mesmo se a profundidade mudar no Drive) para nunca quebrar links já compartilhados!
     const folders = p.folders || [];
     folders.forEach(f => {
       const depth = getFolderDepth(f, folders, p.driveFolderId);
       const targetLen = getRequiredCodeLength('folder', depth);
-      if (!f.shortCode || f.shortCode.length !== targetLen || RESERVED_WORDS.has(f.shortCode)) {
+      if (!f.shortCode || typeof f.shortCode !== 'string' || f.shortCode.length < 6 || RESERVED_WORDS.has(f.shortCode)) {
         f.shortCode = generateRandomShortCode(targetLen, existingCodes);
         modified = true;
       } else {

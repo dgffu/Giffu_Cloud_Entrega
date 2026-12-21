@@ -2204,15 +2204,39 @@ function getRequestOrigin(req, userDb) {
 
 function getOgImageUrl(req, userDb, options = {}) {
   const origin = getRequestOrigin(req, userDb);
-  const { code, drive, video, proj, cover } = options;
+  const { code, drive, video, proj, cover, v } = options;
   const params = new URLSearchParams();
   if (code) params.set('code', code);
   if (drive) params.set('drive', drive);
   if (video) params.set('video', video);
   if (proj) params.set('proj', proj);
   if (cover) params.set('cover', cover);
+  if (v) params.set('v', v);
   const qs = params.toString();
   return qs ? `${origin}/api/og-image?${qs}` : `${origin}/assets/icon-512.png`;
+}
+
+function findGalleryCoverItem(project, folderId = null, rawCode = '') {
+  if (!project || !Array.isArray(project.videos) || project.videos.length === 0) return null;
+  const lowerCode = String(rawCode || '').trim().toLowerCase();
+  const findById = (cid) => {
+    if (!cid) return null;
+    return project.videos.find(v => v.id === cid || v.driveFileId === cid || v.shortCode === cid) || null;
+  };
+  if (folderId) {
+    const folder = (project.folders || []).find(
+      f => f.id === folderId || (lowerCode && (f.shortCode === lowerCode || (f.customUrl && f.customUrl === lowerCode)))
+    );
+    if (folder && folder.coverPhotoId) {
+      const folderCover = findById(folder.coverPhotoId);
+      if (folderCover) return folderCover;
+    }
+  }
+  if (project.coverPhotoId) {
+    const projCover = findById(project.coverPhotoId);
+    if (projCover) return projCover;
+  }
+  return null;
 }
 
 // Servir capa ou thumbnail padrão para pré-visualização de links (Open Graph / WhatsApp / Telegram)
@@ -2251,10 +2275,16 @@ app.get('/api/og-image', async (req, res) => {
         if (resolved.type === 'file' && resolved.videoId) {
           targetVideo = (targetProject.videos || []).find(v => v.id === resolved.videoId || v.driveFileId === resolved.videoId || v.shortCode === rawCode);
         } else if (resolved.type === 'folder' && resolved.folderId) {
-          const folderVids = (targetProject.videos || []).filter(v => v.driveFolderId === resolved.folderId || (v.folderPath && v.folderPath.includes(resolved.folderId)));
-          targetVideo = folderVids.find(v => v.hasCustomCover || v.coverUrl) || folderVids[0] || null;
+          targetVideo = findGalleryCoverItem(targetProject, resolved.folderId, rawCode);
+          if (!targetVideo) {
+            const folderVids = (targetProject.videos || []).filter(v => v.driveFolderId === resolved.folderId || (v.folderPath && v.folderPath.includes(resolved.folderId)));
+            targetVideo = folderVids.find(v => v.hasCustomCover || v.coverUrl) || folderVids[0] || null;
+          }
         } else if (resolved.type === 'project') {
-          targetVideo = (targetProject.videos || [])[0] || null;
+          targetVideo = findGalleryCoverItem(targetProject, null, rawCode)
+            || (targetProject.videos || []).find(v => v.hasCustomCover || v.coverUrl)
+            || (targetProject.videos || [])[0]
+            || null;
         }
       }
     }
@@ -2294,7 +2324,10 @@ app.get('/api/og-image', async (req, res) => {
       if (foundProj && foundProj.project) {
         targetProject = foundProj.project;
         targetUserDb = foundProj.userDb;
-        targetVideo = (targetProject.videos || [])[0] || null;
+        targetVideo = findGalleryCoverItem(targetProject, null, rawCode)
+          || (targetProject.videos || []).find(v => v.hasCustomCover || v.coverUrl)
+          || (targetProject.videos || [])[0]
+          || null;
       }
     }
 
@@ -2374,7 +2407,11 @@ app.get('/api/og-image', async (req, res) => {
       if (!targetUserDb) {
         targetUserDb = storage.getUserDb('novelfilmes@gmail.com');
       }
-      const token = await google.getDriveAccessToken(() => targetUserDb);
+      const resolvedAcc = targetProject && targetProject.accountId
+        ? resolveAuthorAccount(targetUserDb, targetProject.accountId)
+        : null;
+      const tokenCtx = (resolvedAcc && resolvedAcc.driveCtx) ? resolvedAcc.driveCtx : (() => targetUserDb);
+      const token = await google.getDriveAccessToken(tokenCtx);
       const metaUrl = `https://www.googleapis.com/drive/v3/files/${targetDriveId}?supportsAllDrives=true&fields=id,name,mimeType,hasThumbnail,thumbnailLink`;
       const meta = await new Promise((resolve) => {
         https.get(metaUrl, { headers: { Authorization: `Bearer ${token}` } }, (mres) => {
@@ -5996,9 +6033,10 @@ app.get('/entrega/:slug', (req, res) => {
         hideBrand = f.hideBrandName !== false;
       }
       if (f) title = f.customTitle || f.name || project.customTitle || project.name;
-      ogImageUrl = getOgImageUrl(req, userDb, { code: codeOrSlug });
+      const folderCoverVer = (f && f.coverPhotoId) || project.coverPhotoId || '';
+      ogImageUrl = getOgImageUrl(req, userDb, { code: codeOrSlug, v: folderCoverVer });
     } else {
-      ogImageUrl = getOgImageUrl(req, userDb, { code: codeOrSlug, proj: project.slug || project.id });
+      ogImageUrl = getOgImageUrl(req, userDb, { code: codeOrSlug, proj: project.slug || project.id, v: project.coverPhotoId || '' });
     }
     let clientTheme = (project && project.customTheme === 'light') ? 'light' : 'dark';
     let clientShowHeader = Boolean(project && project.showPageHeader === true);
@@ -6019,7 +6057,7 @@ app.get('/entrega/:slug', (req, res) => {
   const hideBrand = proj ? (proj.hideBrandName !== false) : true;
   const defaultTitle = hideBrand ? 'Cloud' : `${authorName} Cloud`;
   const title = proj ? (proj.customTitle || proj.name) : defaultTitle;
-  const ogImageUrl = proj ? getOgImageUrl(req, userDb, { proj: proj.slug || proj.id }) : null;
+  const ogImageUrl = proj ? getOgImageUrl(req, userDb, { proj: proj.slug || proj.id, v: proj.coverPhotoId || '' }) : null;
   const fallbackShareDesc = (userDb && userDb.settings && userDb.settings.shareDescription) || 'A entrega do seu conteúdo chegou!';
   sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl, { isClientRoute: true, customTheme: (proj && proj.customTheme === 'light') ? 'light' : 'dark', showPageHeader: Boolean(proj && proj.showPageHeader === true), shareDescription: fallbackShareDesc });
 });
@@ -6058,9 +6096,10 @@ app.get('/:code', (req, res, next) => {
         hideBrand = f.hideBrandName !== false;
       }
       if (f) title = f.customTitle || f.name || project.customTitle || project.name;
-      ogImageUrl = getOgImageUrl(req, userDb, { code: rawCode });
+      const folderCoverVer = (f && f.coverPhotoId) || project.coverPhotoId || '';
+      ogImageUrl = getOgImageUrl(req, userDb, { code: rawCode, v: folderCoverVer });
     } else {
-      ogImageUrl = getOgImageUrl(req, userDb, { code: rawCode, proj: project.slug || project.id });
+      ogImageUrl = getOgImageUrl(req, userDb, { code: rawCode, proj: project.slug || project.id, v: project.coverPhotoId || '' });
     }
     let clientTheme = (project && project.customTheme === 'light') ? 'light' : 'dark';
     let clientShowHeader = Boolean(project && project.showPageHeader === true);
@@ -6105,7 +6144,7 @@ app.get('/:year/:slug', (req, res, next) => {
     const hideBrand = proj ? (proj.hideBrandName !== false) : true;
     const defaultTitle = hideBrand ? 'Cloud' : `${authorName} Cloud`;
     const title = proj ? (proj.customTitle || proj.name) : defaultTitle;
-    const ogImageUrl = proj ? getOgImageUrl(req, userDb, { proj: proj.slug || proj.id }) : null;
+    const ogImageUrl = proj ? getOgImageUrl(req, userDb, { proj: proj.slug || proj.id, v: proj.coverPhotoId || '' }) : null;
     const shareDesc = (userDb && userDb.settings && userDb.settings.shareDescription) || 'A entrega do seu conteúdo chegou!';
     return sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl, { isClientRoute: true, customTheme: (proj && proj.customTheme === 'light') ? 'light' : 'dark', showPageHeader: Boolean(proj && proj.showPageHeader === true), shareDescription: shareDesc });
   }

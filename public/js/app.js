@@ -6016,8 +6016,8 @@ class EntregaApp {
       });
     });
 
-    // 3. Pastas e arquivos abertos na galeria principal (podem ser arrastados para qualquer Categoria na barra lateral!)
-    document.querySelectorAll('#mainContentArea .subfolder-card[data-folder-id], #mainContentArea .video-card[data-id]').forEach(card => {
+    // 3. Pastas e arquivos abertos na galeria principal e no modo Colunas (podem ser arrastados para qualquer Categoria na barra lateral!)
+    document.querySelectorAll('#mainContentArea .subfolder-card[data-folder-id], #mainContentArea .video-card[data-id], #mainContentArea .macos-col-folder[data-folder-id], #mainContentArea .macos-col-file[data-file-id]').forEach(card => {
       if (card.dataset.cloudDragBound === '1') return;
       card.dataset.cloudDragBound = '1';
       if (!this.isClientMode && !this.isSelectionMode) {
@@ -6027,7 +6027,7 @@ class EntregaApp {
         if (this.isClientMode || this.isSelectionMode) return;
         const proj = this.selectedProject;
         if (!proj) return;
-        if (card.classList.contains('subfolder-card')) {
+        if (card.classList.contains('subfolder-card') || card.classList.contains('macos-col-folder')) {
           const fid = card.getAttribute('data-folder-id');
           const folderObj = (proj.folders || []).find(f => f.id === fid);
           if (!fid || !folderObj) return;
@@ -6042,8 +6042,8 @@ class EntregaApp {
             projectId: (linked && linked.type === 'project' && linked.project) ? linked.project.id : null
           };
           e.dataTransfer.setData('application/cloud-item', JSON.stringify(payload));
-        } else if (card.classList.contains('video-card')) {
-          const vidId = card.getAttribute('data-id');
+        } else if (card.classList.contains('video-card') || card.classList.contains('macos-col-file')) {
+          const vidId = card.getAttribute('data-id') || card.getAttribute('data-file-id');
           const vidObj = (proj.videos || []).find(v => v.id === vidId);
           if (!vidObj || !vidObj.driveFileId) return;
           const payload = {
@@ -8944,11 +8944,11 @@ class EntregaApp {
       activeLevel = isAuthor ? 'category' : 'root';
     }
 
-    // Se estiver em modo Autor, determinamos a hierarquia raiz ativa (Categoria -> Divisão -> Diretório)
+    // Padronização estilo Explorador de Arquivos: exibe diretamente as colunas de pastas/arquivos do local aberto, sem agrupamentos legados (Categorias/Divisões/Diretórios)
     let rootColsHtml = '';
     let colIndexCounter = 0;
 
-    if (isAuthor) {
+    if (false && isAuthor) {
       const rawProjects = (this.data && Array.isArray(this.data.projects)) ? this.data.projects : [];
       const allProjects = rawProjects.filter(p => projectPassesLobbyFilters(p));
       let categories = this.getCategories();
@@ -9646,11 +9646,18 @@ class EntregaApp {
               <button class="btn-primary btn-block" id="btnMacosOpenPlayer" data-file-id="${previewItem.id}">
                 ${isPreviewLocked ? 'Desbloquear Arquivo' : (isVideo ? 'Assistir Vídeo' : (isAudio ? 'Ouvir Faixa' : 'Abrir Arquivo'))}
               </button>
-              ${showItemCopy ? `
-                <button class="btn-secondary btn-block" id="btnMacosCopyLink" data-file-id="${previewItem.id}" data-file-code="${previewItem.shortCode || previewItem.id}">
-                  Copiar Link
-                </button>
-              ` : ''}
+              ${showItemCopy ? (() => {
+                const liveLinked = (!this.isClientMode && effectiveProj && effectiveProj._isLiveCloud && previewItem.driveFileId)
+                  ? this.findLinkedClientInfo(previewItem.driveFileId)
+                  : null;
+                const needsCreate = Boolean(!this.isClientMode && effectiveProj && effectiveProj._isLiveCloud && !liveLinked);
+                const codeVal = (liveLinked && liveLinked.code) || previewItem.shortCode || previewItem.id;
+                return `
+                  <button class="${needsCreate ? 'btn-primary' : 'btn-secondary'} btn-block" id="btnMacosCopyLink" data-file-id="${previewItem.id}" data-drive-id="${this.escapeHtml(previewItem.driveFileId || '')}" data-account-id="${this.escapeHtml(previewItem.accountId || (effectiveProj && effectiveProj.accountId) || 'primary-google')}" data-file-name="${this.escapeHtml(previewItem.fileName || previewItem.title || 'Arquivo')}" data-file-code="${this.escapeHtml(codeVal)}" data-create-link="${needsCreate ? '1' : '0'}">
+                    ${needsCreate ? 'Criar Link' : 'Copiar Link'}
+                  </button>
+                `;
+              })() : ''}
               ${!isPreviewLocked ? `
                 <a class="btn-secondary btn-block" href="${previewItem.url ? `${previewItem.url}${previewItem.url.includes('?') ? '&' : '?'}download=1` : '#'}" download="${this.escapeHtml(previewItem.fileName || previewItem.title)}">
                   Baixar Original
@@ -10848,7 +10855,7 @@ class EntregaApp {
 
     // 4. Clique em subpasta da coluna
     viewport.querySelectorAll('.macos-col-folder').forEach(fEl => {
-      fEl.addEventListener('click', (e) => {
+      fEl.addEventListener('click', async (e) => {
         if (e.target.closest('.macos-col-checkbox')) return;
         e.stopPropagation();
         const col = fEl.closest('.macos-column');
@@ -10869,9 +10876,52 @@ class EntregaApp {
         this.columnsPreviewItemId = null;
         this.currentFolderId = fId;
 
-        // Atualiza URL
         const subFolderObj = (folders || []).find(f => f.id === fId);
         const activeProj = proj || this.selectedProject;
+
+        // No modo streaming ao vivo em Colunas: carrega os filhos da subpasta sob demanda para abrir na coluna ao lado!
+        if (!this.isClientMode && activeProj && activeProj._isLiveCloud && fId) {
+          const alreadyLoaded = activeProj._loadedColumnFolders && activeProj._loadedColumnFolders.has(fId);
+          if (!alreadyLoaded) {
+            activeProj._loadedColumnFolders = activeProj._loadedColumnFolders || new Set();
+            activeProj._loadedColumnFolders.add(fId);
+            if (this.cloudBrowseState) this.cloudBrowseState.isStreaming = true;
+            this.updateGalleryDynamicArea(container);
+            try {
+              const accId = (subFolderObj && subFolderObj.accountId) || activeProj.accountId || 'primary-google';
+              await window.API.streamAccountFolder(accId, fId, 'my_drive', (ev) => {
+                if (!this.selectedProject || this.selectedProject.id !== activeProj.id) return;
+                if (ev.type === 'chunk') {
+                  const seenF = new Set((activeProj.folders || []).map(x => x.id));
+                  (ev.folders || []).forEach(nf => {
+                    if (!seenF.has(nf.id)) {
+                      seenF.add(nf.id);
+                      activeProj.folders.push({ ...nf, parentId: fId });
+                    }
+                  });
+                  const seenI = new Set((activeProj.videos || []).map(x => x.id));
+                  (ev.items || []).forEach(ni => {
+                    if (!seenI.has(ni.id)) {
+                      seenI.add(ni.id);
+                      activeProj.videos.push({ ...ni, driveFolderId: fId, folderId: fId });
+                    }
+                  });
+                  this.updateGalleryDynamicArea(container);
+                }
+              });
+            } catch (err) {
+              window.showToast(err.message || 'Erro ao carregar subpasta', 'error');
+            } finally {
+              if (this.cloudBrowseState) this.cloudBrowseState.isStreaming = false;
+              this.updateGalleryDynamicArea(container);
+            }
+            return;
+          }
+          this.updateGalleryDynamicArea(container);
+          return;
+        }
+
+        // Atualiza URL
         const targetUrl = this.isClientMode 
           ? `/${(subFolderObj && subFolderObj.shortCode) || (activeProj && (activeProj.shortCode || activeProj.slug)) || ''}`
           : (activeProj ? `/author?project=${activeProj.id}&folder=${encodeURIComponent(fId)}` : `/author?folder=${encodeURIComponent(fId)}`);
@@ -10891,11 +10941,20 @@ class EntregaApp {
         this.updateGalleryDynamicArea(container);
       });
 
-      // Duplo clique na pasta abre diretamente como diretório aberto
+      // Duplo clique na pasta abre diretamente como pasta raiz
       fEl.addEventListener('dblclick', (e) => {
         e.stopPropagation();
         const fId = fEl.getAttribute('data-folder-id');
         const activeProj = proj || this.selectedProject;
+        if (activeProj && activeProj._isLiveCloud && fId) {
+          const subFolderObj = (folders || []).find(f => f.id === fId);
+          this.openCloudFolder(
+            (subFolderObj && subFolderObj.accountId) || activeProj.accountId || 'primary-google',
+            fId,
+            { section: 'my_drive', folderName: (subFolderObj && subFolderObj.name) || '' }
+          );
+          return;
+        }
         if (activeProj && fId) {
           this.openProject(activeProj, fId);
         }
@@ -11074,16 +11133,30 @@ class EntregaApp {
       });
     }
 
-    // Botão Copiar Link do arquivo selecionado na coluna de detalhes
+    // Botão Criar / Copiar Link do arquivo selecionado na coluna de detalhes
     const btnMacosCopyLink = viewport.querySelector('#btnMacosCopyLink');
     if (btnMacosCopyLink) {
-      btnMacosCopyLink.addEventListener('click', (e) => {
+      btnMacosCopyLink.addEventListener('click', async (e) => {
         e.stopPropagation();
+        if (btnMacosCopyLink.getAttribute('data-create-link') === '1') {
+          await this.handleCreateOrCopyClientLink({
+            accountId: btnMacosCopyLink.getAttribute('data-account-id') || 'primary-google',
+            driveId: btnMacosCopyLink.getAttribute('data-drive-id'),
+            itemType: 'file',
+            name: btnMacosCopyLink.getAttribute('data-file-name') || 'Arquivo',
+            triggerBtn: btnMacosCopyLink
+          });
+          return;
+        }
         const code = btnMacosCopyLink.getAttribute('data-file-code');
         const directFileUrl = `${window.location.origin}/${code}`;
-        navigator.clipboard.writeText(directFileUrl);
+        await this.copyTextToClipboardSafe(directFileUrl);
         window.showToast(`Link copiado: .../${code}`);
       });
+    }
+
+    if (!this.isClientMode) {
+      this.attachDragAndDropHandlers();
     }
 
     // Navegação completa por setas do teclado (macOS Finder style: Cima, Baixo, Esquerda, Direita, Enter)

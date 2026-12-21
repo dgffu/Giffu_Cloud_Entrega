@@ -9800,7 +9800,7 @@ body.client-editorial-mosaic-mode .mosaic-editorial-hero {
 .mosaic-hero-slideshow {
   position: absolute;
   inset: 0;
-  opacity: 0.40;
+  opacity: 0.20;
   pointer-events: none;
   z-index: 1;
 }
@@ -10948,12 +10948,18 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
     min-width: 0 !important;
     max-width: none !important;
     flex: 0 0 auto !important;
+    order: 0 !important;
+    margin: 0 !important;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
     border-bottom: none !important;
     padding: 0 !important;
   }
 
   .is-mosaic-editorial-container .mosaic-collapsible-search:not(.is-mobile-expanded) .mosaic-mobile-search-btn {
     display: inline-flex;
+    margin: 0;
   }
 
   .is-mosaic-editorial-container .mosaic-collapsible-search:not(.is-mobile-expanded) .search-icon,
@@ -10966,6 +10972,8 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
     flex: 1 1 auto;
     min-width: 165px;
     max-width: 100%;
+    order: 0 !important;
+    margin: 0 !important;
   }
 
   .is-mosaic-editorial-container .mosaic-collapsible-search.is-mobile-expanded .mosaic-mobile-search-btn {

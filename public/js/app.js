@@ -7306,7 +7306,7 @@ class EntregaApp {
             </button>
           ` : '')}
           
-          ${(!this.isClientMode && !isLiveUnlinkedRoot) ? `
+          ${(!this.isClientMode && !isLiveUnlinkedRoot && !isLiveUnlinkedFolder) ? `
             <button class="icon-action-btn" id="btnEditProject" title="${currentFolder ? 'Editar configurações da pasta' : 'Editar e customizar página do cliente'}">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
             </button>
@@ -7683,28 +7683,15 @@ class EntregaApp {
       this.pinCurrentFolder();
     });
 
-    document.getElementById('btnEditProject')?.addEventListener('click', async () => {
+    document.getElementById('btnEditProject')?.addEventListener('click', () => {
       const currentG = this.getGalleryData();
-      if (proj._isLiveCloud && proj.driveFolderId && proj.driveFolderId !== 'root' && proj.driveFolderId !== 'shared_drives') {
-        const linked = await this.handleCreateOrCopyClientLink({
-          accountId: proj.accountId || 'primary-google',
-          driveId: proj.driveFolderId,
-          itemType: 'folder',
-          name: proj.name,
-          silentCopy: true
-        });
-        if (linked && linked.project) {
-          this.openEditProjectModal(linked.project);
-        }
-        return;
-      }
       if (currentG && currentG.currentFolder) {
         this.openEditFolderModal(currentG.currentFolder, currentG.proj);
-      } else if (currentG && currentG.proj) {
+      } else if (currentG && currentG.proj && !currentG.proj._isLiveCloud) {
         this.openEditProjectModal(currentG.proj);
       } else if (currentFolder) {
         this.openEditFolderModal(currentFolder, proj);
-      } else {
+      } else if (!proj._isLiveCloud) {
         this.openEditProjectModal(proj);
       }
     });
@@ -11469,61 +11456,48 @@ class EntregaApp {
       }
     }
 
-    // Atualiza o botão de fixar pasta ativa (Pin) como novo diretório
-    let btnPinFolder = container.querySelector('#btnPinFolder');
-    if (this.isClientMode || !gData.currentFolder) {
-      if (btnPinFolder) btnPinFolder.remove();
-    } else {
-      const titleWrapper = container.querySelector('.gallery-title-header-row .project-title-wrapper');
-      if (titleWrapper) {
-        if (!btnPinFolder) {
-          btnPinFolder = document.createElement('button');
-          btnPinFolder.className = 'icon-action-btn';
-          btnPinFolder.id = 'btnPinFolder';
-          btnPinFolder.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/></svg>`;
-          const btnEdit = titleWrapper.querySelector('#btnEditProject');
-          if (btnEdit) {
-            titleWrapper.insertBefore(btnPinFolder, btnEdit);
-          } else {
-            const breadcrumbEl = titleWrapper.querySelector('#galleryBreadcrumbMount');
-            if (breadcrumbEl) {
-              titleWrapper.insertBefore(btnPinFolder, breadcrumbEl);
-            } else {
-              titleWrapper.appendChild(btnPinFolder);
-            }
-          }
-          btnPinFolder.addEventListener('click', () => this.pinCurrentFolder());
-        }
-        btnPinFolder.title = `Fixar pasta "${gData.currentFolder.name}" como novo diretório na divisão ${gData.proj?.division || ''}`;
-      }
-    }
+    // Remove botão legado de fixar em divisão
+    const oldPinBtn = container.querySelector('#btnPinFolder');
+    if (oldPinBtn) oldPinBtn.remove();
 
-    // Atualiza o botão de editar (abrir modal de configurações respectivo da pasta ou diretório ativo)
+    // Atualiza o botão de editar: disponível APENAS quando o link da página de cliente já foi criado
     if (!this.isClientMode) {
       let btnEdit = container.querySelector('#btnEditProject');
-      const titleWrapper = container.querySelector('.gallery-title-header-row .project-title-wrapper');
-      if (!btnEdit && titleWrapper) {
-        btnEdit = document.createElement('button');
-        btnEdit.className = 'icon-action-btn';
-        btnEdit.id = 'btnEditProject';
-        btnEdit.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`;
-        const breadcrumbEl = container.querySelector('#galleryBreadcrumbMount');
-        if (breadcrumbEl) {
-          titleWrapper.insertBefore(btnEdit, breadcrumbEl);
-        } else {
-          titleWrapper.appendChild(btnEdit);
-        }
-        btnEdit.addEventListener('click', () => {
-          const currentG = this.getGalleryData();
-          if (currentG && currentG.currentFolder) {
-            this.openEditFolderModal(currentG.currentFolder, currentG.proj);
-          } else if (currentG && currentG.proj) {
-            this.openEditProjectModal(currentG.proj);
+      const isLiveUnlinked = Boolean(
+        !gData.proj ||
+        (gData.proj._isLiveCloud && (
+          gData.proj.driveFolderId === 'root' ||
+          gData.proj.driveFolderId === 'shared_drives' ||
+          !this.findLinkedClientInfo(gData.proj.driveFolderId)
+        ))
+      );
+      if (isLiveUnlinked) {
+        if (btnEdit) btnEdit.remove();
+      } else {
+        const titleWrapper = container.querySelector('.gallery-title-header-row .project-title-wrapper');
+        if (!btnEdit && titleWrapper) {
+          btnEdit = document.createElement('button');
+          btnEdit.className = 'icon-action-btn';
+          btnEdit.id = 'btnEditProject';
+          btnEdit.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`;
+          const breadcrumbEl = container.querySelector('#galleryBreadcrumbMount');
+          if (breadcrumbEl) {
+            titleWrapper.insertBefore(btnEdit, breadcrumbEl);
+          } else {
+            titleWrapper.appendChild(btnEdit);
           }
-        });
-      }
-      if (btnEdit) {
-        btnEdit.title = gData.currentFolder ? `Editar configurações da pasta "${gData.currentFolder.name}"` : 'Editar título e link do Drive espelhado';
+          btnEdit.addEventListener('click', () => {
+            const currentG = this.getGalleryData();
+            if (currentG && currentG.currentFolder) {
+              this.openEditFolderModal(currentG.currentFolder, currentG.proj);
+            } else if (currentG && currentG.proj && !currentG.proj._isLiveCloud) {
+              this.openEditProjectModal(currentG.proj);
+            }
+          });
+        }
+        if (btnEdit) {
+          btnEdit.title = gData.currentFolder ? `Editar configurações da pasta "${gData.currentFolder.name}"` : 'Editar e customizar página do cliente';
+        }
       }
     }
 
@@ -11655,13 +11629,13 @@ class EntregaApp {
             </button>
           `) : ''}
 
-          ${!this.isClientMode ? `
+          ${(!this.isClientMode && !isLiveUnlinkedFile) ? `
             <button class="icon-action-btn" id="btnEditMedia" title="Editar arquivo">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
             </button>
           ` : ''}
 
-          ${(!this.isClientMode && isVideo) ? `
+          ${(!this.isClientMode && !isLiveUnlinkedFile && isVideo) ? `
             <button class="icon-action-btn" id="btnHeaderSetCover" title="Definir frame como capa" aria-label="Definir frame como capa">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/>
@@ -11676,7 +11650,7 @@ class EntregaApp {
             ` : ''}
           ` : ''}
 
-          ${(!this.isClientMode && this.isPhotoItem(vid)) ? `
+          ${(!this.isClientMode && !isLiveUnlinkedFile && this.isPhotoItem(vid)) ? `
             <button class="icon-action-btn ${proj.coverPhotoId === vid.id ? 'is-active-gallery-cover' : ''}" id="btnHeaderSetGalleryCover" title="${proj.coverPhotoId === vid.id ? 'Foto atual da capa da galeria (clique para remover)' : 'Definir como capa da galeria'}" aria-label="Definir como capa da galeria">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/>
@@ -15206,9 +15180,9 @@ class EntregaApp {
       };
     }
 
-    // Action 2: Editar (Abre janela padrão do elemento)
+    // Action 2: Editar (Abre janela padrão do elemento — disponível apenas quando o link já foi criado)
     const btnEdit = document.getElementById('ctxBtnEdit');
-    btnEdit?.addEventListener('click', async (e) => {
+    btnEdit?.addEventListener('click', (e) => {
       e.stopPropagation();
       const item = this.activeUniversalContextItem;
       this.closeUniversalContextMenu();
@@ -15222,30 +15196,22 @@ class EntregaApp {
         this.openEditProjectModal(item.item);
       } else if (item.type === 'folder') {
         if (item.project && item.project._isLiveCloud) {
-          const linked = await this.handleCreateOrCopyClientLink({
-            accountId: item.accountId || item.project.accountId || 'primary-google',
-            driveId: item.driveId || item.id,
-            itemType: 'folder',
-            name: item.title || item.name || 'Pasta',
-            silentCopy: true
-          });
+          const linked = this.findLinkedClientInfo(item.driveId || item.id);
           if (linked && linked.project) {
-            this.openEditProjectModal(linked.project);
+            if (linked.type === 'folder' && linked.folder) {
+              this.openEditFolderModal(linked.folder, linked.project);
+            } else {
+              this.openEditProjectModal(linked.project);
+            }
           }
           return;
         }
         this.openEditFolderModal(item.item, item.project);
       } else if (item.type === 'file') {
         if (item.project && item.project._isLiveCloud) {
-          const linked = await this.handleCreateOrCopyClientLink({
-            accountId: item.accountId || item.project.accountId || 'primary-google',
-            driveId: item.driveId || (item.item && item.item.driveFileId),
-            itemType: 'file',
-            name: item.title || item.name || 'Arquivo',
-            silentCopy: true
-          });
-          if (linked && linked.project && linked.project.videos && linked.project.videos[0]) {
-            this.openEditMediaModal(linked.project.videos[0], linked.project);
+          const linked = this.findLinkedClientInfo(item.driveId || (item.item && item.item.driveFileId));
+          if (linked && linked.project && linked.video) {
+            this.openEditMediaModal(linked.video, linked.project);
           }
           return;
         }
@@ -15508,17 +15474,25 @@ class EntregaApp {
       btnAddUpload.style.display = showUpload ? 'flex' : 'none';
     }
 
-    // Editar (exclusivo do Autor):
+    // Verifica se o item é uma pasta/arquivo ao vivo da nuvem cujo link ainda NÃO foi criado
+    const isUnlinkedLiveItem = Boolean(
+      ctxItem.project &&
+      ctxItem.project._isLiveCloud &&
+      (ctxItem.type === 'folder' || ctxItem.type === 'file') &&
+      !this.findLinkedClientInfo(ctxItem.driveId || (ctxItem.type === 'file' ? ctxItem.item?.driveFileId : ctxItem.item?.id))
+    );
+
+    // Editar (exclusivo do Autor e apenas quando o link já existe — ou para Categorias):
     const btnEdit = document.getElementById('ctxBtnEdit');
     if (btnEdit) {
-      btnEdit.style.display = isAuthor ? 'flex' : 'none';
+      btnEdit.style.display = (isAuthor && !isUnlinkedLiveItem) ? 'flex' : 'none';
     }
 
-    // Definir como Capa da Galeria (exclusivo do Autor em Fotos):
+    // Definir como Capa da Galeria (exclusivo do Autor em Fotos de galerias com link criado):
     const btnSetGalleryCover = document.getElementById('ctxBtnSetGalleryCover');
     const txtSetGalleryCover = document.getElementById('ctxBtnSetGalleryCoverText');
     if (btnSetGalleryCover) {
-      const canBeGalleryCover = isAuthor && ctxItem.type === 'file' && ctxItem.item && this.isPhotoItem(ctxItem.item);
+      const canBeGalleryCover = isAuthor && !isUnlinkedLiveItem && ctxItem.type === 'file' && ctxItem.item && this.isPhotoItem(ctxItem.item);
       btnSetGalleryCover.style.display = canBeGalleryCover ? 'flex' : 'none';
       if (canBeGalleryCover && txtSetGalleryCover && ctxItem.project) {
         const isCurrentCover = ctxItem.project.coverPhotoId === ctxItem.item.id;
@@ -15526,10 +15500,10 @@ class EntregaApp {
       }
     }
 
-    // Fixar: Visível APENAS para pastas/subpastas e exclusivo do Autor
+    // Fixar em divisão removido
     const btnPin = document.getElementById('ctxBtnPin');
     if (btnPin) {
-      btnPin.style.display = (isAuthor && ctxItem.type === 'folder') ? 'flex' : 'none';
+      btnPin.style.display = 'none';
     }
 
     // Baixar / Baixar em Lote: Embaixo do Editar

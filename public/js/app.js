@@ -5487,9 +5487,8 @@ class EntregaApp {
                     <div class="folder-footer">
                       <div class="folder-footer-actions" style="display:flex; align-items:center; gap:6px;">
                         ${hasLink ? `
-                          <button type="button" class="btn-folder-copy has-client-link" data-drive-id="${this.escapeHtml(it.driveId)}" data-url="${this.escapeHtml(linkUrl)}" data-code="${this.escapeHtml(linkCode)}" title="Copiar link de entrega: .../${this.escapeHtml(linkCode)}">
+                          <button type="button" class="btn-folder-copy" data-drive-id="${this.escapeHtml(it.driveId)}" data-url="${this.escapeHtml(linkUrl)}" data-code="${this.escapeHtml(linkCode)}" title="Copiar link de entrega: .../${this.escapeHtml(linkCode)}" aria-label="Copiar link">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
-                            <span style="font-size:11px; margin-left:4px;">Copiar Link</span>
                           </button>
                         ` : `
                           <button type="button" class="btn-folder-copy btn-create-link-inline" data-create-link="1" data-account-id="${this.escapeHtml(it.accountId)}" data-drive-id="${this.escapeHtml(it.driveId)}" data-item-type="${this.escapeHtml(it.itemType)}" data-item-name="${this.escapeHtml(it.name)}" title="Criar página do cliente e copiar link">
@@ -7330,9 +7329,8 @@ class EntregaApp {
               <span>Criar Link</span>
             </button>
           ` : (!isLiveUnlinkedRoot && showCopyLinkBtn ? `
-            <button class="icon-action-btn ${!this.isClientMode ? 'btn-copy-link-pill' : ''}" id="btnCopyLink" title="Copiar link de entrega${targetFolderForCopy ? ` da pasta "${targetFolderForCopy.name}"` : ''}: .../${liveFolderLinkedInfo ? liveFolderLinkedInfo.code : copyCode}">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
-              ${!this.isClientMode ? '<span>Copiar Link</span>' : ''}
+            <button class="icon-action-btn" id="btnCopyLink" title="Copiar link de entrega${targetFolderForCopy ? ` da pasta "${targetFolderForCopy.name}"` : ''}: .../${liveFolderLinkedInfo ? liveFolderLinkedInfo.code : copyCode}" aria-label="Copiar link">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
             </button>
           ` : '')}
           
@@ -8597,7 +8595,7 @@ class EntregaApp {
                 if (isSubLocked) {
                   countStr = 'Protegida por senha';
                 } else if (isLiveCloudSub) {
-                  countStr = subLinkedInfo ? `Link ativo • /${subLinkedInfo.code}` : 'Pasta na nuvem';
+                  countStr = '';
                 } else if (directChildren > 0 && directFiles > 0) {
                   countStr = `${directChildren} pasta${directChildren > 1 ? 's' : ''} • ${directFiles} arquivo${directFiles > 1 ? 's' : ''}`;
                 } else if (directChildren > 0) {
@@ -8626,7 +8624,7 @@ class EntregaApp {
                     </div>
                     <div class="subfolder-info">
                       <span class="subfolder-name" title="${this.escapeHtml(sub.name)}">${this.escapeHtml(sub.name)}</span>
-                      <span class="subfolder-count">${this.escapeHtml(countStr)}</span>
+                      ${countStr ? `<span class="subfolder-count">${this.escapeHtml(countStr)}</span>` : ''}
                     </div>
                     <div class="subfolder-actions">
                       ${isSubProtected ? `
@@ -8637,9 +8635,9 @@ class EntregaApp {
                       ${unresolvedInSub > 0 ? `
                         <span class="col-unresolved-badge" title="${unresolvedInSub} comentário${unresolvedInSub > 1 ? 's' : ''} a resolver">${unresolvedInSub}</span>
                       ` : ''}
-                      <button class="subfolder-copy-btn ${subHasLink ? 'has-client-link' : 'is-create-link-btn'}" data-folder-id="${sub.id}" data-folder-name="${this.escapeHtml(sub.name)}" data-short-code="${this.escapeHtml(subCode)}" data-has-link="${subHasLink ? '1' : '0'}" data-account-id="${this.escapeHtml(sub.accountId || proj.accountId || 'primary-google')}" title="${subHasLink ? `Copiar link desta pasta: .../${subCode}` : 'Criar página do cliente e copiar link'}">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
-                        ${!this.isClientMode ? `<span class="subfolder-link-text">${subHasLink ? 'Copiar Link' : 'Criar Link'}</span>` : ''}
+                      <button class="subfolder-copy-btn ${subHasLink ? '' : 'is-create-link-btn'}" data-folder-id="${sub.id}" data-folder-name="${this.escapeHtml(sub.name)}" data-short-code="${this.escapeHtml(subCode)}" data-has-link="${subHasLink ? '1' : '0'}" data-account-id="${this.escapeHtml(sub.accountId || proj.accountId || 'primary-google')}" title="${subHasLink ? `Copiar link desta pasta: .../${subCode}` : 'Criar página do cliente e copiar link'}" aria-label="${subHasLink ? 'Copiar link' : 'Criar link'}">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+                        ${(!this.isClientMode && !subHasLink) ? `<span class="subfolder-link-text">Criar Link</span>` : ''}
                       </button>
                       ${!this.isSelectionMode ? `
                         <div class="subfolder-chevron">
@@ -11644,9 +11642,8 @@ class EntregaApp {
               <span>Criar Link</span>
             </button>
           ` : `
-            <button class="icon-action-btn ${!this.isClientMode ? 'btn-copy-link-pill' : ''}" id="btnCopyVideoLink" title="Copiar link direto d${isAudio ? 'o áudio' : (isImage ? 'a foto' : (isOtherFile ? 'o arquivo' : 'o vídeo'))}: .../${effectiveFileCode}">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
-              ${!this.isClientMode ? '<span>Copiar Link</span>' : ''}
+            <button class="icon-action-btn" id="btnCopyVideoLink" title="Copiar link direto d${isAudio ? 'o áudio' : (isImage ? 'a foto' : (isOtherFile ? 'o arquivo' : 'o vídeo'))}: .../${effectiveFileCode}" aria-label="Copiar link">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
             </button>
           `) : ''}
 

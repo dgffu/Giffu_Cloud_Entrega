@@ -8133,13 +8133,6 @@ class EntregaApp {
       }
     }
 
-    const targetFolderForCopy = currentFolder || (this.scopedFolderId ? folders.find(f => f.id === this.scopedFolderId) : null);
-    const copyCode = targetFolderForCopy
-      ? (targetFolderForCopy.customUrl || targetFolderForCopy.shortCode || targetFolderForCopy.id)
-      : (proj.customUrl || proj.shortCode || proj.slug);
-    const clientUrl = `${window.location.origin}/${copyCode}`;
-    const customDisplayUrl = `https://${this.data?.settings?.baseDomain || 'giffu.com.br'}/${copyCode}`;
-
     // Current open location definition
     const currentLocationFolderId = currentFolder ? currentFolder.id : (this.isClientMode && this.scopedFolderId ? this.scopedFolderId : null);
     const scopedFolder = (this.isClientMode && this.scopedFolderId) ? (folders.find(f => f.id === this.scopedFolderId) || null) : null;
@@ -8175,6 +8168,16 @@ class EntregaApp {
       return isDirectAtRoot && this.isMosaicVisualItem(item);
     });
     const hasRootFolderTabs = rootLevelDirectVisual.length === 0 && rootLevelFolders.length > 0;
+
+    // No modo galeria-mosaico com pastas como guias, copiar o link sempre copia o link geral da galeria (nunca da subpasta/guia)
+    const targetFolderForCopy = (isClientMosaic && hasRootFolderTabs)
+      ? (scopedFolder || null)
+      : (currentFolder || (this.scopedFolderId ? folders.find(f => f.id === this.scopedFolderId) : null));
+    const copyCode = targetFolderForCopy
+      ? (targetFolderForCopy.customUrl || targetFolderForCopy.shortCode || targetFolderForCopy.id)
+      : (proj.customUrl || proj.shortCode || proj.slug);
+    const clientUrl = `${window.location.origin}/${copyCode}`;
+    const customDisplayUrl = `https://${this.data?.settings?.baseDomain || 'giffu.com.br'}/${copyCode}`;
 
     if (!isSearching) {
       subfoldersAtLevel = folders.filter(f => {

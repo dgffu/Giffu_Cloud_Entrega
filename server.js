@@ -164,10 +164,19 @@ async function mirrorProject(project, userDb) {
     return await cloudStorage.mirrorProject(project, userDb, classifyResolution);
   }
 
-  // Google Drive (preservado 100% como já funciona perfeitamente)
+  // Google Drive (com suporte tanto à conta principal quanto a contas adicionais conectadas)
   const user = userDb || (project.userId ? storage.getUserDb(project.userId) : null);
-  if (user && user.driveTokens && user.driveTokens.refresh_token) {
-    const r = await driveApi.mirrorFolder(user, project.driveLink, classifyResolution);
+  const hasPrimaryTokens = Boolean(user && user.driveTokens && user.driveTokens.refresh_token);
+  const hasSecondaryTokens = Boolean(
+    user && project.accountId && project.accountId !== 'primary-google' &&
+    Array.isArray(user.connectedAccounts) &&
+    user.connectedAccounts.some(a => a.id === project.accountId && a.provider === 'google' && a.driveTokens && a.driveTokens.refresh_token)
+  );
+  if (user && (hasPrimaryTokens || hasSecondaryTokens)) {
+    const driveCtx = (project.accountId && project.accountId !== 'primary-google')
+      ? google.makeAccountContext(user, project.accountId)
+      : user;
+    const r = await driveApi.mirrorFolder(driveCtx, project.driveLink, classifyResolution);
     project.driveFolderId = r.folderId;
     project.driveFolderName = r.folderName;
     delete project.resolvedDrivePath;
@@ -596,8 +605,64 @@ function buildSafeClientPayload(req, { project, userDb, userId, type = 'project'
 
 // REST APIs
 
+// Sincronização automática ao vivo do Drive quando cliente ou administrador abre um link criado
+const liveProjectSyncInflight = new Map(); // projectId -> Promise<project|null>
+
+async function syncProjectLiveIfNeeded(userId, userDb, project, { minIntervalMs = 5000, timeoutMs = 4500 } = {}) {
+  if (!userId || !project || !project.id || !project.driveLink) return project;
+
+  const lastTs = project.lastSyncedAt ? Date.parse(project.lastSyncedAt) : 0;
+  if (lastTs && (Date.now() - lastTs) < minIntervalMs) {
+    return project;
+  }
+
+  let syncPromise = liveProjectSyncInflight.get(project.id);
+  if (!syncPromise) {
+    syncPromise = (async () => {
+      try {
+        const freshDb = storage.getUserDb(userId);
+        const liveProj = (freshDb && Array.isArray(freshDb.projects))
+          ? freshDb.projects.find(p => p.id === project.id)
+          : null;
+        if (!liveProj || !liveProj.driveLink) return project;
+
+        const draft = JSON.parse(JSON.stringify(liveProj));
+        await mirrorProject(draft, freshDb);
+
+        // Re-lê antes de salvar para nunca sobrescrever edições concorrentes (comentários, customizações, etc.)
+        const latestDb = storage.getUserDb(userId);
+        const targetProj = (latestDb && Array.isArray(latestDb.projects))
+          ? latestDb.projects.find(p => p.id === project.id)
+          : null;
+        if (!targetProj) return project;
+
+        applyMirror(targetProj, draft);
+        targetProj.lastSyncedAt = new Date().toISOString();
+        targetProj.updatedAt = new Date().toISOString();
+        storage.saveUserDb(userId, latestDb);
+        return targetProj;
+      } catch (err) {
+        console.warn(`[LiveSync] Falha ao atualizar projeto ${project.id} do Drive:`, err.message);
+        return project;
+      } finally {
+        liveProjectSyncInflight.delete(project.id);
+      }
+    })();
+    liveProjectSyncInflight.set(project.id, syncPromise);
+  }
+
+  if (!timeoutMs || timeoutMs <= 0) {
+    return await syncPromise;
+  }
+
+  return await Promise.race([
+    syncPromise,
+    new Promise(resolve => setTimeout(() => resolve(project), timeoutMs))
+  ]);
+}
+
 // 1. Get initial data (multi-tenant aware: cada usuário acessa exclusivamente seu banco)
-app.get('/api/data', (req, res) => {
+app.get('/api/data', async (req, res) => {
   // Caso 1: Consulta de projeto por código curto ou slug (visitante / cliente ou link direto de entrega)
   const codeParam = req.query.code;
   let resolvedShortLink = codeParam ? storage.resolveShortLink(codeParam) : null;
@@ -622,9 +687,12 @@ app.get('/api/data', (req, res) => {
 
   if (resolvedShortLink) {
     const { project, userDb, userId, type, folderId, videoId, code } = resolvedShortLink;
+    const syncedProject = await syncProjectLiveIfNeeded(userId, userDb, project, { minIntervalMs: 5000, timeoutMs: 4500 });
+    const latestUserDb = storage.getUserDb(userId) || userDb;
+    const finalProject = (latestUserDb.projects || []).find(p => p.id === (syncedProject?.id || project.id)) || syncedProject || project;
     return res.json(buildSafeClientPayload(req, {
-      project,
-      userDb,
+      project: finalProject,
+      userDb: latestUserDb,
       userId,
       type,
       code,
@@ -638,12 +706,15 @@ app.get('/api/data', (req, res) => {
     const found = storage.findProjectBySlug(slugParam);
     if (found) {
       const { project, userDb, userId } = found;
+      const syncedProject = await syncProjectLiveIfNeeded(userId, userDb, project, { minIntervalMs: 5000, timeoutMs: 4500 });
+      const latestUserDb = storage.getUserDb(userId) || userDb;
+      const finalProject = (latestUserDb.projects || []).find(p => p.id === (syncedProject?.id || project.id)) || syncedProject || project;
       return res.json(buildSafeClientPayload(req, {
-        project,
-        userDb,
+        project: finalProject,
+        userDb: latestUserDb,
         userId,
         type: 'project',
-        code: project.shortCode || project.slug,
+        code: finalProject.shortCode || finalProject.slug,
         includeResolvedTarget: false
       }));
     }
@@ -1224,6 +1295,19 @@ app.delete('/api/accounts/:id', requireAuthor, (req, res) => {
     success: true,
     accounts: cloudStorage.getConnectedAccounts(userDb)
   });
+});
+
+// Sincronização automática silenciosa ao vivo para o Administrador ao abrir uma pasta com link criado
+app.post('/api/projects/:id/live-sync', requireAuthor, async (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const project = (userDb.projects || []).find(p => p.id === req.params.id);
+  if (!project) {
+    return res.status(404).json({ error: 'Projeto não encontrado.' });
+  }
+  const updated = await syncProjectLiveIfNeeded(req.user.id, userDb, project, { minIntervalMs: 2500, timeoutMs: 12000 });
+  const latestDb = storage.getUserDb(req.user.id);
+  const finalProj = (latestDb.projects || []).find(p => p.id === project.id) || updated || project;
+  res.json({ success: true, project: finalProj });
 });
 
 // 2. Create project

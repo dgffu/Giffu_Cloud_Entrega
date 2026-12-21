@@ -638,6 +638,15 @@ const API = {
     return await res.json();
   },
 
+  async liveSyncProject(projectId) {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/live-sync`, {
+      method: 'POST',
+      credentials: 'same-origin'
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  },
+
   async addCategoryItem(categoryId, itemData) {
     const res = await fetch(`/api/categories/${encodeURIComponent(categoryId)}/items`, {
       method: 'POST',

@@ -3238,6 +3238,7 @@ class EntregaApp {
         }
         this.currentView = 'author';
         this.render();
+        this.triggerLiveProjectSync(proj);
         return;
       }
     }
@@ -4222,6 +4223,34 @@ class EntregaApp {
     const folderQuery = initialFolderId ? `&folder=${encodeURIComponent(initialFolderId)}` : '';
     window.history.pushState({}, '', `/author?project=${encodeURIComponent(proj.id)}${folderQuery}`);
     this.render();
+    this.triggerLiveProjectSync(proj);
+  }
+
+  async triggerLiveProjectSync(proj) {
+    if (!proj || proj._isLiveCloud || !proj.id || this.isClientMode) return;
+    if (this._liveSyncInflightIds && this._liveSyncInflightIds.has(proj.id)) return;
+    this._liveSyncInflightIds = this._liveSyncInflightIds || new Set();
+    this._liveSyncInflightIds.add(proj.id);
+
+    try {
+      const res = await window.API.liveSyncProject(proj.id);
+      if (res && res.project && this.data && Array.isArray(this.data.projects)) {
+        const idx = this.data.projects.findIndex(p => p.id === res.project.id);
+        if (idx >= 0) this.data.projects[idx] = res.project;
+        if (this.selectedProject && this.selectedProject.id === res.project.id) {
+          this.selectedProject = res.project;
+          const mainEl = document.getElementById('mainContentArea');
+          if (mainEl && this.currentView === 'author') {
+            this.updateGalleryDynamicArea(mainEl);
+          }
+          this.renderSidebar();
+        }
+      }
+    } catch (_) {
+      // Silencioso: nunca interrompe a navegação se o Drive estiver temporariamente lento
+    } finally {
+      this._liveSyncInflightIds.delete(proj.id);
+    }
   }
 
   getUnresolvedCommentsCount(videoId) {
@@ -4995,6 +5024,7 @@ class EntregaApp {
           window.history.pushState({}, '', url);
         }
         this.render();
+        this.triggerLiveProjectSync(linked.project);
         return;
       }
     }
@@ -7515,14 +7545,6 @@ class EntregaApp {
             </button>
             <input type="file" id="inputUploadMedia" multiple style="display:none;" />
           ` : ''}
-
-          <!-- Atualizar do Drive (Modo Autor) -->
-          ${!this.isClientMode ? `
-            <button class="btn-secondary" id="btnSyncDrive" title="Espelhar e atualizar da pasta do Drive">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/></svg>
-              <span>Atualizar do Drive</span>
-            </button>
-          ` : ''}
         </div>
       </div>
 
@@ -8662,7 +8684,6 @@ class EntregaApp {
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" style="margin-right: 6px;"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
                   Fazer Upload
                 </button>
-                <button class="btn-secondary" id="btnEmptySync">Atualizar do Drive</button>
               </div>
             ` : `
               <p style="font-size: 13px; color: var(--text-secondary); margin: 0;">Este diretório ainda não possui arquivos para visualização.</p>

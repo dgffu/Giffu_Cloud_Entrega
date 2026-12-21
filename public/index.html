@@ -44,6 +44,16 @@
   <link rel="stylesheet" href="/css/annotation.css">
 </head>
 <body>
+  <!-- Tela de loading sutil e elegante para rotas de cliente (evita flash do esqueleto do Cloud) -->
+  <div id="clientInitialLoader" class="client-initial-loader" aria-live="polite">
+    <div class="client-loader-inner">
+      <div class="client-loader-line-track" aria-hidden="true">
+        <div class="client-loader-line-fill"></div>
+      </div>
+      <p class="client-loader-text">Carregando, um momentinho...</p>
+    </div>
+  </div>
+
   <div id="app">
     <!-- Top Header -->
     <header class="app-header">
@@ -732,23 +742,26 @@
               <p class="custom-checkbox-hint">Permite ao cliente alternar entre Mosaico, Galeria e Colunas.</p>
             </div>
 
-            <!-- 5. Exibir cabeçalho da página -->
+            <!-- 5. Exibir cabeçalho da página (desativado por padrão) -->
             <div class="custom-checkbox-group">
               <label class="form-checkbox-row" style="margin: 0;">
-                <input type="checkbox" id="checkCustomShowPageHeader" checked>
+                <input type="checkbox" id="checkCustomShowPageHeader">
                 <span style="font-size: 13px; font-weight: 500;">Exibir cabeçalho da página</span>
               </label>
               <p class="custom-checkbox-hint">Quando desativada, oculta os botões da barra superior, o logo Cloud e o nome.</p>
             </div>
 
-            <!-- 6. URL Personalizada -->
+            <!-- 6. URL Personalizada (apenas "/" + sugestão baseada no título original da pasta) -->
             <div class="form-group" style="margin: 0;">
               <label class="form-label" for="inputCustomGalleryUrl">URL Personalizada</label>
               <div class="custom-url-input-group">
-                <span class="custom-url-prefix" id="customUrlDomainPrefix">giffu.com.br/</span>
+                <span class="custom-url-prefix" id="customUrlDomainPrefix">/</span>
                 <input type="text" id="inputCustomGalleryUrl" class="form-input font-mono" placeholder="minha-galeria" autocomplete="off">
               </div>
-              <span class="custom-checkbox-hint" style="margin-top: 4px; display: block;">Opcional. Use letras, números ou hífens (ex: casamento-ana-joao).</span>
+              <div id="customUrlSuggestionRow" class="custom-url-suggestion-row" style="display: none;">
+                <span class="custom-url-suggestion-label">Sugestão:</span>
+                <button type="button" class="custom-url-suggestion-btn" id="btnApplyCustomUrlSuggestion" title="Usar esta sugestão de URL">/</button>
+              </div>
             </div>
           </div>
           <div class="modal-footer" style="justify-content: flex-end; gap: 10px;">
@@ -1297,6 +1310,16 @@
             <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
           </svg>
           <span>Editar</span>
+        </div>
+      </button>
+
+      <!-- 2.01 DEFINIR COMO CAPA DA GALERIA (Apenas Fotos, Modo Autor) -->
+      <button type="button" class="ctx-item" id="ctxBtnSetGalleryCover" role="menuitem" style="display: none;">
+        <div class="ctx-item-left">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/>
+          </svg>
+          <span id="ctxBtnSetGalleryCoverText">Definir como Capa</span>
         </div>
       </button>
 

@@ -9501,6 +9501,10 @@ body[data-client-custom-theme="dark"] {
   --text-muted: #6E6B65;
   --border-subtle: rgba(255, 255, 255, 0.085);
   --border-strong: rgba(255, 255, 255, 0.16);
+  --brand-orange: #BD3F05;
+  --brand-orange-hover: #A43604;
+  --brand-orange-subtle: rgba(189, 63, 5, 0.12);
+  --brand-orange-glow: rgba(189, 63, 5, 0.22);
   background-color: #171717;
   color: #F2F0EC;
 }
@@ -9515,8 +9519,88 @@ body[data-client-custom-theme="light"] {
   --text-muted: #86827C;
   --border-subtle: rgba(0, 0, 0, 0.10);
   --border-strong: rgba(0, 0, 0, 0.20);
+  --brand-orange: #BD3F05;
+  --brand-orange-hover: #A43604;
+  --brand-orange-subtle: rgba(189, 63, 5, 0.10);
+  --brand-orange-glow: rgba(189, 63, 5, 0.18);
   background-color: #ECEBE8;
   color: #1B1A19;
+}
+
+/* Tela de Loading Sutil e Elegante na Abertura do Link do Cliente */
+.client-initial-loader {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  background-color: var(--bg-primary, #171717);
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+
+html.client-boot-loading #app,
+body.client-boot-loading #app {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+body.client-boot-loading .client-initial-loader {
+  display: flex;
+  opacity: 1;
+  pointer-events: all;
+}
+
+.client-initial-loader.is-hidden {
+  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.client-loader-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 24px;
+}
+
+.client-loader-line-track {
+  width: 72px;
+  height: 1.5px;
+  background: var(--border-subtle, rgba(255, 255, 255, 0.12));
+  overflow: hidden;
+  position: relative;
+}
+
+.client-loader-line-fill {
+  position: absolute;
+  top: 0;
+  left: -45%;
+  width: 45%;
+  height: 100%;
+  background: #BD3F05;
+  animation: clientLoaderSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes clientLoaderSlide {
+  0% { left: -45%; }
+  100% { left: 100%; }
+}
+
+.client-loader-text {
+  font-family: var(--font-editorial);
+  font-size: 19px;
+  font-weight: 300;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary, #9E9B95);
+  margin: 0;
+}
+
+.icon-action-btn.is-active-gallery-cover {
+  color: #BD3F05 !important;
 }
 
 /* Ocultar cabeçalho do app Cloud quando "Exibir cabeçalho da página" for desmarcado */
@@ -9561,21 +9645,32 @@ body.client-editorial-mosaic-mode .mosaic-editorial-hero {
   z-index: 1;
 }
 
+@keyframes mosaicHeroGentleZoomIn {
+  0% {
+    transform: scale(1);
+  }
+  100% {
+    transform: scale(1.045);
+  }
+}
+
 .mosaic-hero-slide {
   position: absolute;
   inset: 0;
   background-size: cover;
-  background-position: center center;
+  /* Primeiro terço horizontal das fotos (enquadramento editorial) */
+  background-position: 50% 28%;
   background-repeat: no-repeat;
+  transform-origin: 50% 28%;
   opacity: 0;
-  transform: scale(1.015);
-  transition: opacity 1.8s ease-in-out, transform 8s ease-out;
+  transform: scale(1);
+  transition: opacity 1.6s ease-in-out;
   will-change: opacity, transform;
 }
 
 .mosaic-hero-slide.is-visible {
   opacity: 1;
-  transform: scale(1);
+  animation: mosaicHeroGentleZoomIn 8.5s ease-out forwards;
 }
 
 .mosaic-hero-fade-overlay {
@@ -9675,6 +9770,31 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
   padding: 0 0 18px 0;
   margin-bottom: 20px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.is-mosaic-editorial-container .mosaic-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.mosaic-mobile-search-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 1px;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease;
+}
+
+.mosaic-mobile-search-btn:hover {
+  border-color: var(--mosaic-accent);
 }
 
 .is-mosaic-editorial-container .mosaic-editorial-toolbar .gallery-header-search-box {
@@ -9777,7 +9897,8 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
   gap: 10px 28px;
 }
 
-.subfolder-card.mosaic-folder-item {
+.subfolder-card.mosaic-folder-item,
+.mosaic-folder-item.mosaic-all-tab {
   display: inline-flex;
   align-items: baseline;
   gap: 7px;
@@ -9785,7 +9906,7 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
   margin: 0;
   background: transparent !important;
   border: none !important;
-  border-bottom: 1px solid transparent !important;
+  border-bottom: 1.5px solid transparent !important;
   border-radius: 0 !important;
   box-shadow: none !important;
   cursor: pointer;
@@ -9793,10 +9914,29 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
 }
 
 .subfolder-card.mosaic-folder-item:hover,
-.subfolder-card.mosaic-folder-item.selected-for-batch {
+.subfolder-card.mosaic-folder-item.selected-for-batch,
+.subfolder-card.mosaic-folder-item.is-active-tab,
+.mosaic-folder-item.mosaic-all-tab:hover,
+.mosaic-folder-item.mosaic-all-tab.is-active-tab {
   transform: none;
   background: transparent !important;
-  border-bottom-color: var(--mosaic-accent) !important;
+  border-bottom-color: #BD3F05 !important;
+}
+
+.mosaic-subtabs-wrap .mosaic-folders-bar {
+  margin-top: -16px;
+  margin-bottom: 22px;
+  padding: 8px 0 12px 0;
+}
+
+.mosaic-subtabs-wrap .mosaic-folder-label {
+  font-size: 16px;
+  color: var(--text-secondary);
+}
+
+.mosaic-subtabs-wrap .mosaic-folder-item.is-active-tab .mosaic-folder-label,
+.mosaic-subtabs-wrap .mosaic-folder-item:hover .mosaic-folder-label {
+  color: var(--text-primary);
 }
 
 .mosaic-folder-label {
@@ -10280,8 +10420,9 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
 }
 
 .custom-url-prefix {
-  padding: 0 10px 0 12px;
-  font-size: 12.5px;
+  padding: 0 11px 0 12px;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--text-muted);
   background: var(--bg-tertiary);
   border-right: 1px solid var(--border-subtle);
@@ -10290,6 +10431,32 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
   align-items: center;
   white-space: nowrap;
   user-select: none;
+}
+
+.custom-url-suggestion-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.custom-url-suggestion-btn {
+  background: transparent;
+  border: none;
+  padding: 1px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  border-bottom: 1px dashed var(--border-strong);
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+
+.custom-url-suggestion-btn:hover {
+  color: #BD3F05;
+  border-bottom-color: #BD3F05;
 }
 
 .custom-url-input-group .form-input {
@@ -10526,6 +10693,33 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
 
   .mosaic-folder-label {
     font-size: 17px;
+  }
+
+  /* No mobile em galeria-mosaico: exibe apenas o ícone de lupa; expande a barra ao clicar e recolhe ao desclicar */
+  .is-mosaic-editorial-container .mosaic-collapsible-search:not(.is-mobile-expanded) {
+    width: auto !important;
+    min-width: 0 !important;
+    border-bottom: none !important;
+    padding: 0 !important;
+  }
+
+  .is-mosaic-editorial-container .mosaic-collapsible-search:not(.is-mobile-expanded) .mosaic-mobile-search-btn {
+    display: inline-flex;
+  }
+
+  .is-mosaic-editorial-container .mosaic-collapsible-search:not(.is-mobile-expanded) .search-icon,
+  .is-mosaic-editorial-container .mosaic-collapsible-search:not(.is-mobile-expanded) input,
+  .is-mosaic-editorial-container .mosaic-collapsible-search:not(.is-mobile-expanded) .clear-search-btn {
+    display: none !important;
+  }
+
+  .is-mosaic-editorial-container .mosaic-collapsible-search.is-mobile-expanded {
+    flex: 1;
+    min-width: 165px;
+  }
+
+  .is-mosaic-editorial-container .mosaic-collapsible-search.is-mobile-expanded .mosaic-mobile-search-btn {
+    display: none;
   }
 }
 

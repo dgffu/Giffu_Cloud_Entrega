@@ -1836,7 +1836,7 @@ class EntregaApp {
     const customLogoUrl = resolveProp('customLogoUrl', '');
     const customTheme = resolveProp('customTheme', 'dark') === 'light' ? 'light' : 'dark';
     const allowClientViewSwitch = resolveBool('allowClientViewSwitch', false);
-    const showPageHeader = resolveBool('showPageHeader', true);
+    const showPageHeader = resolveBool('showPageHeader', false);
     const ownCustomTitle = activeFolder
       ? (activeFolder.customTitle || '')
       : (proj.customTitle || '');
@@ -1844,6 +1844,7 @@ class EntregaApp {
       ? (activeFolder.customTitle || activeFolder.name || proj.customTitle || proj.name)
       : (proj.customTitle || proj.name);
     const customUrl = activeFolder ? (activeFolder.customUrl || '') : (proj.customUrl || '');
+    const coverPhotoId = (activeFolder && activeFolder.coverPhotoId) || proj.coverPhotoId || '';
 
     return {
       mosaicEnabled,
@@ -1853,7 +1854,8 @@ class EntregaApp {
       customTheme,
       allowClientViewSwitch,
       showPageHeader,
-      customUrl
+      customUrl,
+      coverPhotoId
     };
   }
 
@@ -2088,9 +2090,10 @@ class EntregaApp {
   }
 
   buildMosaicHeroHeaderHtml(gData) {
-    const { proj, currentFolder, scopedFolder, breadcrumbTrail } = gData;
+    const { proj, currentFolder, scopedFolder } = gData;
     const cust = this.getEffectiveCustomization(proj, currentFolder || scopedFolder || null);
-    const heroTitle = cust.displayHeroTitle || proj.name;
+    const heroTitle = (scopedFolder && (scopedFolder.customTitle || scopedFolder.name))
+      || (proj.customTitle || proj.name);
 
     // Coleta fotos (ou capas de vídeos se não houver fotos) desbloqueadas para o slideshow aleatório
     const scopeRootId = (currentFolder && currentFolder.id) || (scopedFolder && scopedFolder.id) || null;
@@ -2108,21 +2111,34 @@ class EntregaApp {
       slideCandidates = pool.filter(v => this.getItemType(v) === 'video' && (v.customThumbnailUrl || v.driveFileId));
     }
 
+    // Se houver uma foto definida pelo administrador como "Capa da Galeria", ela entra em primeiro lugar
+    const coverPhotoId = cust.coverPhotoId || proj.coverPhotoId || '';
+    const coverPhotoObj = coverPhotoId
+      ? (proj.videos || []).find(v => v.id === coverPhotoId && !this.isVideoLockedForClient(v, proj))
+      : null;
+
+    const toHeroSrc = (item) => item.customThumbnailUrl
+      || (item.driveFileId
+        ? `/api/stream/preview?drive=${encodeURIComponent(item.driveFileId)}&size=1600`
+        : (item.previewUrl || item.thumbnailUrl || item.url));
+
     const slideUrls = [];
+    if (coverPhotoObj) {
+      const coverSrc = toHeroSrc(coverPhotoObj);
+      if (coverSrc) slideUrls.push(coverSrc);
+    }
+
     if (slideCandidates.length > 0) {
-      const shuffled = [...slideCandidates];
+      const shuffled = slideCandidates.filter(v => !coverPhotoObj || v.id !== coverPhotoObj.id);
       for (let i = shuffled.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         const tmp = shuffled[i];
         shuffled[i] = shuffled[j];
         shuffled[j] = tmp;
       }
-      const picked = shuffled.slice(0, 12);
+      const picked = shuffled.slice(0, 11);
       for (const item of picked) {
-        const src = item.customThumbnailUrl
-          || (item.driveFileId
-            ? `/api/stream/preview?drive=${encodeURIComponent(item.driveFileId)}&size=1600`
-            : (item.previewUrl || item.thumbnailUrl || item.url));
+        const src = toHeroSrc(item);
         if (src) slideUrls.push(src);
       }
     }
@@ -2130,22 +2146,6 @@ class EntregaApp {
     this._activeHeroSlideUrls = slideUrls;
     const firstSlide = slideUrls[0] || '';
     const secondSlide = slideUrls[1] || firstSlide;
-
-    let crumbHtml = '';
-    if (currentFolder && (!scopedFolder || currentFolder.id !== scopedFolder.id)) {
-      const rootLabel = scopedFolder ? (scopedFolder.customTitle || scopedFolder.name) : (proj.customTitle || proj.name);
-      crumbHtml = `
-        <div class="mosaic-hero-breadcrumb">
-          <a class="gallery-crumb-link mosaic-crumb-back" data-folder-id="root" title="Voltar para ${this.escapeHtml(rootLabel)}">
-            &larr; ${this.escapeHtml(rootLabel)}
-          </a>
-          ${breadcrumbTrail.length > 1 ? breadcrumbTrail.slice(0, -1).map(c => `
-            <span class="mosaic-crumb-sep">/</span>
-            <a class="gallery-crumb-link mosaic-crumb-back" data-folder-id="${c.id}">${this.escapeHtml(c.customTitle || c.name)}</a>
-          `).join('') : ''}
-        </div>
-      `;
-    }
 
     return `
       <section class="mosaic-editorial-hero" id="mosaicEditorialHero">
@@ -2157,7 +2157,6 @@ class EntregaApp {
         </div>
         <div class="mosaic-hero-fade-overlay" aria-hidden="true"></div>
         <div class="mosaic-hero-content">
-          ${crumbHtml}
           ${cust.customLogoUrl ? `
             <div class="mosaic-hero-logo-wrap">
               <img class="mosaic-hero-logo" src="${this.escapeHtml(cust.customLogoUrl)}" alt="Logo" />
@@ -2208,23 +2207,33 @@ class EntregaApp {
     }, 5200);
   }
 
-  buildMosaicFoldersBarHtml(subfolders, proj) {
+  buildMosaicFoldersBarHtml(subfolders, proj, activeFolderId = null, showAllTab = false) {
     if (!subfolders || subfolders.length === 0) return '';
     const canAdminReorder = !this.isClientMode && !this.isSelectionMode;
+    const baseRootId = (this.isClientMode && this.scopedFolderId) ? this.scopedFolderId : null;
+    const isAtRoot = !activeFolderId || (baseRootId && activeFolderId === baseRootId);
 
     return `
       <nav class="mosaic-folders-bar" id="mosaicFoldersBar" aria-label="Pastas da galeria">
         <div class="mosaic-folders-track">
+          ${showAllTab ? `
+            <div class="mosaic-folder-item mosaic-all-tab ${isAtRoot ? 'is-active-tab' : ''}"
+                 data-mosaic-tab="root"
+                 title="Ver todas as pastas">
+              <span class="mosaic-folder-label">Todas</span>
+            </div>
+          ` : ''}
           ${subfolders.map(sub => {
             const isSubProtected = this.isFolderPasswordProtected(sub, proj);
             const isSubLocked = this.isFolderLockedForClient(sub, proj);
             const isFolderSelected = this.isSelectionMode && this.selectedFolderIds && this.selectedFolderIds.has(sub.id);
+            const isActiveTab = Boolean(activeFolderId && (activeFolderId === sub.id || this.getDescendantFolderIds(proj, sub.id).has(activeFolderId)));
             const descSet = this.getDescendantFolderIds(proj, sub.id);
             descSet.add(sub.id);
             const mediaCount = (proj.videos || []).filter(v => descSet.has(v.driveFolderId || v.folderId) && this.isMosaicVisualItem(v)).length;
 
             return `
-              <div class="subfolder-card mosaic-folder-item ${isFolderSelected ? 'selected-for-batch' : ''}"
+              <div class="subfolder-card mosaic-folder-item ${isActiveTab ? 'is-active-tab' : ''} ${isFolderSelected ? 'selected-for-batch' : ''}"
                    data-folder-id="${sub.id}"
                    ${canAdminReorder ? 'draggable="true"' : ''}
                    title="${this.escapeHtml(sub.customTitle || sub.name)}">
@@ -3627,7 +3636,7 @@ class EntregaApp {
         : Boolean(proj && proj.allowClientViewSwitch),
       showPageHeader: typeof folder.showPageHeader === 'boolean'
         ? folder.showPageHeader
-        : (proj ? proj.showPageHeader !== false : true),
+        : Boolean(proj && proj.showPageHeader === true),
       customUrl: folder.customUrl || ''
     };
     this.updateCustomizeTriggerState('btnCustomizeEditFolder', this._folderCustomizeDraft);
@@ -3736,6 +3745,15 @@ class EntregaApp {
     this.detectRoute();
   }
 
+  dismissClientInitialLoader() {
+    document.documentElement.classList.remove('client-boot-loading');
+    document.body.classList.remove('client-boot-loading');
+    const loader = document.getElementById('clientInitialLoader');
+    if (loader && !loader.classList.contains('is-hidden')) {
+      loader.classList.add('is-hidden');
+    }
+  }
+
   render() {
     const loginGate = document.getElementById('authorLoginGate');
     const appContainer = document.querySelector('.app-container');
@@ -3745,6 +3763,7 @@ class EntregaApp {
       if (loginGate) loginGate.style.display = 'flex';
       if (appContainer) appContainer.style.display = 'none';
       this.bindAuthorLoginGateEvents();
+      this.dismissClientInitialLoader();
       return;
     }
 
@@ -3827,6 +3846,7 @@ class EntregaApp {
     }
 
     this.renderMainContent();
+    this.dismissClientInitialLoader();
   }
 
   renderMainContent(container = null) {
@@ -6326,14 +6346,21 @@ class EntregaApp {
 
       <!-- Gallery Toolbar Section: Search on Left, Action Buttons on Right -->
       <div class="gallery-toolbar-section ${showEditorialHero ? 'mosaic-editorial-toolbar' : ''}">
-        <div class="gallery-toolbar-left">
+        <div class="gallery-toolbar-left ${showEditorialHero ? 'mosaic-toolbar-left' : ''}">
           ${(showEditorialHero && this.isClientMode && showCopyLinkBtn) ? `
             <button class="icon-action-btn mosaic-copy-link-btn" id="btnCopyLink" title="Copiar link: .../${copyCode}">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
             </button>
           ` : ''}
-          <!-- Barra de Pesquisa no Local Aberto -->
-          <div class="gallery-header-search-box">
+          <!-- Barra de Pesquisa no Local Aberto (no mobile em mosaico: apenas ícone que expande ao clicar) -->
+          <div class="gallery-header-search-box ${showEditorialHero ? 'mosaic-collapsible-search' : ''} ${(this.gallerySearchQuery && this.gallerySearchQuery.trim()) ? 'is-mobile-expanded' : ''}" id="gallerySearchBoxWrap">
+            ${showEditorialHero ? `
+              <button type="button" class="mosaic-mobile-search-btn" id="btnMobileMosaicSearchToggle" aria-label="Buscar na galeria" title="Buscar">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+              </button>
+            ` : ''}
             <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
@@ -6575,7 +6602,30 @@ class EntregaApp {
 
     // Barra de Pesquisa no Local Aberto (Instantânea, sem destruir input)
     const gallerySearchInput = document.getElementById('inputGallerySearch');
+    const gallerySearchBoxWrap = document.getElementById('gallerySearchBoxWrap');
+    const mobileSearchToggleBtn = document.getElementById('btnMobileMosaicSearchToggle');
+
+    if (mobileSearchToggleBtn && gallerySearchBoxWrap && gallerySearchInput) {
+      mobileSearchToggleBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        gallerySearchBoxWrap.classList.add('is-mobile-expanded');
+        setTimeout(() => {
+          try { gallerySearchInput.focus(); } catch (_) {}
+        }, 20);
+      });
+    }
+
     if (gallerySearchInput) {
+      gallerySearchInput.addEventListener('blur', () => {
+        if (gallerySearchBoxWrap && gallerySearchBoxWrap.classList.contains('mosaic-collapsible-search')) {
+          setTimeout(() => {
+            if (document.activeElement !== gallerySearchInput) {
+              gallerySearchBoxWrap.classList.remove('is-mobile-expanded');
+            }
+          }, 120);
+        }
+      });
       gallerySearchInput.addEventListener('input', (e) => {
         this.gallerySearchQuery = e.target.value;
         const curPos = gallerySearchInput.selectionStart;
@@ -6930,6 +6980,22 @@ class EntregaApp {
     let allItems = [];
     let mosaicShowSubfolders = true;
     let mosaicAggregateFromFolders = false;
+    let mosaicPersistentTabs = [];
+
+    // Identifica pastas-guias do nível raiz (ou pasta escopada) para mantê-las sempre visíveis como guias ao clicar
+    const rootScopeFolderId = (this.isClientMode && this.scopedFolderId) ? this.scopedFolderId : null;
+    const rootLevelFolders = folders.filter(f => {
+      if (rootScopeFolderId) return f.parentId === rootScopeFolderId;
+      return f.parentId === proj.driveFolderId || !f.parentId;
+    });
+    const rootLevelDirectVisual = (proj.videos || []).filter(item => {
+      const itemFolderId = item.driveFolderId || item.folderId;
+      const isDirectAtRoot = rootScopeFolderId
+        ? (itemFolderId === rootScopeFolderId)
+        : (!itemFolderId || itemFolderId === proj.driveFolderId);
+      return isDirectAtRoot && this.isMosaicVisualItem(item);
+    });
+    const hasRootFolderTabs = rootLevelDirectVisual.length === 0 && rootLevelFolders.length > 0;
 
     if (!isSearching) {
       subfoldersAtLevel = folders.filter(f => {
@@ -6950,13 +7016,14 @@ class EntregaApp {
       });
 
       if (isClientMosaic) {
+        if (hasRootFolderTabs) {
+          mosaicPersistentTabs = rootLevelFolders;
+        }
         const directVisual = directItems.filter(v => this.isMosaicVisualItem(v));
         if (directVisual.length > 0) {
-          // Há conteúdo (fotos/vídeos) fora de pastas direto no Drive -> não exibe a visu das pastas no mosaico
           mosaicShowSubfolders = false;
           allItems = directItems;
         } else if (subfoldersAtLevel.length > 0) {
-          // Sem mídia solta fora das pastas -> pastas aparecem no topo e logo abaixo preview rápido de todas as fotos/vídeos dentro das pastas
           mosaicShowSubfolders = true;
           mosaicAggregateFromFolders = true;
           const orderedSubMedia = [];
@@ -7050,6 +7117,7 @@ class EntregaApp {
       isSearching,
       subfoldersAtLevel: effectiveVisibleSubfolders,
       rawSubfoldersAtLevel: subfoldersAtLevel,
+      mosaicPersistentTabs,
       mosaicShowSubfolders,
       mosaicAggregateFromFolders,
       effectiveCust,
@@ -7426,9 +7494,21 @@ class EntregaApp {
     }
 
     let subfoldersHtml = '';
-    if (subfoldersAtLevel.length > 0) {
+    if (gData.isClientMosaic && !isSearching) {
+      const persistentTabs = gData.mosaicPersistentTabs || [];
+      if (persistentTabs.length > 0) {
+        const activeTabId = gData.currentLocationFolderId || null;
+        subfoldersHtml = this.buildMosaicFoldersBarHtml(persistentTabs, proj, activeTabId, true);
+        // Se estiver dentro de uma pasta que possui subpastas próprias (e sem fotos soltas), mostra sub-guias abaixo
+        if (activeTabId && subfoldersAtLevel.length > 0 && subfoldersAtLevel[0].parentId === activeTabId) {
+          subfoldersHtml += `<div class="mosaic-subtabs-wrap">${this.buildMosaicFoldersBarHtml(subfoldersAtLevel, proj, activeTabId, false)}</div>`;
+        }
+      } else if (subfoldersAtLevel.length > 0) {
+        subfoldersHtml = this.buildMosaicFoldersBarHtml(subfoldersAtLevel, proj, gData.currentLocationFolderId, false);
+      }
+    } else if (subfoldersAtLevel.length > 0) {
       if (gData.isClientMosaic) {
-        subfoldersHtml = this.buildMosaicFoldersBarHtml(subfoldersAtLevel, proj);
+        subfoldersHtml = this.buildMosaicFoldersBarHtml(subfoldersAtLevel, proj, gData.currentLocationFolderId, false);
       } else {
         const canAdminReorderSubs = !this.isClientMode && !this.isSelectionMode && !isSearching;
         subfoldersHtml = `
@@ -8528,6 +8608,24 @@ class EntregaApp {
     document.getElementById('btnResetGallerySearch')?.addEventListener('click', clearGallerySearch);
     document.getElementById('btnEmptyResetSearch')?.addEventListener('click', clearGallerySearch);
 
+    // Guia "Todas" no modo mosaico (volta para raiz/escopo mantendo as guias no topo)
+    container.querySelectorAll('.mosaic-all-tab').forEach(allTab => {
+      allTab.addEventListener('click', () => {
+        this.gallerySearchQuery = '';
+        this.currentFolderId = this.scopedFolderId || null;
+        this.selectedMediaIds.clear();
+        this.selectedFolderIds.clear();
+        this._lastSelectedAnchor = null;
+        this.mediaFilter = 'all';
+        const scopedObj = this.scopedFolderId ? folders.find(f => f.id === this.scopedFolderId) : null;
+        const targetUrl = this.isClientMode
+          ? `/${(scopedObj && (scopedObj.customUrl || scopedObj.shortCode)) || proj.customUrl || proj.shortCode || proj.slug}`
+          : `/author?project=${proj.id}`;
+        window.history.pushState({}, '', targetUrl);
+        this.render();
+      });
+    });
+
     // Subfolders navigation & selection
     container.querySelectorAll('.subfolder-card').forEach(card => {
       card.addEventListener('click', (e) => {
@@ -8992,10 +9090,41 @@ class EntregaApp {
         (draft.customLogoUrl && !draft.removeCustomLogo) ||
         draft.customTheme === 'light' ||
         draft.allowClientViewSwitch === true ||
-        draft.showPageHeader === false
+        draft.showPageHeader === true
       )
     );
     btn.classList.toggle('has-active-customization', hasCustom);
+  }
+
+  async setGalleryCoverPhoto(proj, photo, folderId = null) {
+    if (!proj || !photo) return;
+    const targetFolder = folderId ? (proj.folders || []).find(f => f.id === folderId) : null;
+    const currentCoverId = targetFolder ? targetFolder.coverPhotoId : proj.coverPhotoId;
+    const isAlreadyCover = currentCoverId === photo.id;
+    const nextCoverId = isAlreadyCover ? null : photo.id;
+
+    try {
+      await window.API.setGalleryCover(proj.id, nextCoverId, targetFolder ? targetFolder.id : null);
+      if (targetFolder) {
+        if (nextCoverId) targetFolder.coverPhotoId = nextCoverId;
+        else delete targetFolder.coverPhotoId;
+      } else {
+        if (nextCoverId) proj.coverPhotoId = nextCoverId;
+        else delete proj.coverPhotoId;
+      }
+      this.updateGalleryCoverHeaderBtn(photo, proj);
+      window.showToast(nextCoverId ? 'Foto definida como capa da galeria ✓' : 'Capa personalizada da galeria removida');
+    } catch (err) {
+      window.showToast(err.message || 'Erro ao definir capa da galeria', 'error');
+    }
+  }
+
+  updateGalleryCoverHeaderBtn(photo, proj) {
+    const btn = document.getElementById('btnHeaderSetGalleryCover');
+    if (!btn || !photo || !proj) return;
+    const isCover = proj.coverPhotoId === photo.id;
+    btn.classList.toggle('is-active-gallery-cover', isCover);
+    btn.title = isCover ? 'Foto atual da capa da galeria (clique para remover)' : 'Definir como capa da galeria';
   }
 
   async validateTransparentPngLogoFile(file) {
@@ -9054,6 +9183,18 @@ class EntregaApp {
     };
   }
 
+  generateSuggestedSlugFromName(rawName) {
+    if (!rawName || typeof rawName !== 'string') return '';
+    return rawName
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/-{2,}/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60);
+  }
+
   openCustomizeGalleryModal(contextType) {
     const modal = document.getElementById('modalCustomizeGallery');
     if (!modal) return;
@@ -9063,6 +9204,7 @@ class EntregaApp {
     let sourceDraft = null;
     let isMosaicChecked = true;
     let targetLabel = 'Diretório';
+    let originalFolderTitle = '';
 
     if (contextType === 'addProject') {
       if (!this._addProjCustomizeDraft) {
@@ -9073,13 +9215,14 @@ class EntregaApp {
           removeCustomLogo: false,
           customTheme: 'dark',
           allowClientViewSwitch: false,
-          showPageHeader: true,
+          showPageHeader: false,
           customUrl: ''
         };
       }
       sourceDraft = this._addProjCustomizeDraft;
       isMosaicChecked = Boolean(document.getElementById('newProjPhotoMosaic')?.checked);
       targetLabel = document.getElementById('newProjName')?.value.trim() || 'Novo Diretório';
+      originalFolderTitle = document.getElementById('newProjName')?.value.trim() || '';
     } else if (contextType === 'editProject') {
       if (!this._editProjCustomizeDraft && this.editingProject) {
         const p = this.editingProject;
@@ -9090,17 +9233,19 @@ class EntregaApp {
           removeCustomLogo: false,
           customTheme: p.customTheme || 'dark',
           allowClientViewSwitch: Boolean(p.allowClientViewSwitch),
-          showPageHeader: p.showPageHeader !== false,
+          showPageHeader: Boolean(p.showPageHeader === true),
           customUrl: p.customUrl || ''
         };
       }
       sourceDraft = this._editProjCustomizeDraft || {};
       isMosaicChecked = Boolean(document.getElementById('editProjPhotoMosaic')?.checked);
       targetLabel = document.getElementById('editProjName')?.value.trim() || (this.editingProject?.name || 'Diretório');
+      originalFolderTitle = (this.editingProject && (this.editingProject.driveFolderName || this.editingProject.name)) || targetLabel;
     } else if (contextType === 'editFolder') {
       sourceDraft = this._folderCustomizeDraft || {};
       isMosaicChecked = Boolean(document.getElementById('editFolderPhotoMosaic')?.checked);
       targetLabel = document.getElementById('editFolderName')?.value.trim() || (this.editingFolder?.folder?.name || 'Pasta');
+      originalFolderTitle = (this.editingFolder && this.editingFolder.folder && this.editingFolder.folder.name) || targetLabel;
     }
 
     this._workingLogoState = {
@@ -9135,16 +9280,34 @@ class EntregaApp {
 
     const checkPageHeader = document.getElementById('checkCustomShowPageHeader');
     if (checkPageHeader) {
-      checkPageHeader.checked = sourceDraft.showPageHeader !== false;
+      checkPageHeader.checked = Boolean(sourceDraft.showPageHeader === true);
     }
 
     const prefixEl = document.getElementById('customUrlDomainPrefix');
     if (prefixEl) {
-      const domain = (this.data && this.data.settings && this.data.settings.baseDomain) || window.location.host || 'giffu.com.br';
-      prefixEl.textContent = `${domain}/`;
+      prefixEl.textContent = '/';
     }
     const inputUrl = document.getElementById('inputCustomGalleryUrl');
     if (inputUrl) inputUrl.value = sourceDraft.customUrl || '';
+
+    // Sugestão automática de URL baseada no título da pasta ORIGINAL
+    const suggRow = document.getElementById('customUrlSuggestionRow');
+    const suggBtn = document.getElementById('btnApplyCustomUrlSuggestion');
+    const suggestedSlug = this.generateSuggestedSlugFromName(originalFolderTitle);
+    if (suggRow && suggBtn) {
+      if (suggestedSlug) {
+        suggBtn.textContent = `/${suggestedSlug}`;
+        suggBtn.onclick = () => {
+          if (inputUrl) {
+            inputUrl.value = suggestedSlug;
+            inputUrl.focus();
+          }
+        };
+        suggRow.style.display = 'flex';
+      } else {
+        suggRow.style.display = 'none';
+      }
+    }
 
     this.refreshCustomizeLogoPreviewUi();
     const errEl = document.getElementById('customLogoErrorMsg');
@@ -10304,6 +10467,14 @@ class EntregaApp {
             ` : ''}
           ` : ''}
 
+          ${(!this.isClientMode && this.isPhotoItem(vid)) ? `
+            <button class="icon-action-btn ${proj.coverPhotoId === vid.id ? 'is-active-gallery-cover' : ''}" id="btnHeaderSetGalleryCover" title="${proj.coverPhotoId === vid.id ? 'Foto atual da capa da galeria (clique para remover)' : 'Definir como capa da galeria'}" aria-label="Definir como capa da galeria">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/>
+              </svg>
+            </button>
+          ` : ''}
+
           ${(() => {
             if (this.isClientMode && this.isIsolatedFile) {
               // Arquivo isolado: apenas o arquivo para o cliente, sem pastas ou diretório anteriores
@@ -10826,6 +10997,11 @@ class EntregaApp {
       await this.resetVideoCoverFrame(proj.id, curVid.id);
     });
 
+    document.getElementById('btnHeaderSetGalleryCover')?.addEventListener('click', async () => {
+      const curPhoto = this.selectedVideo || vid;
+      await this.setGalleryCoverPhoto(proj, curPhoto, null);
+    });
+
     document.getElementById('btnEditMedia')?.addEventListener('click', () => {
       this.openEditMediaModal(this.selectedVideo || vid, proj);
     });
@@ -11089,6 +11265,7 @@ class EntregaApp {
     if (this.commentsController && typeof this.commentsController.setVideo === 'function') {
       this.commentsController.setVideo(targetPhoto);
     }
+    this.updateGalleryCoverHeaderBtn(targetPhoto, proj);
   }
 
   setCommentsVisibility(visible) {
@@ -12886,7 +13063,7 @@ class EntregaApp {
       removeCustomLogo: false,
       customTheme: 'dark',
       allowClientViewSwitch: false,
-      showPageHeader: true,
+      showPageHeader: false,
       customUrl: ''
     };
     this.updateCustomizeTriggerState('btnCustomizeNewProj', this._addProjCustomizeDraft);
@@ -12967,7 +13144,7 @@ class EntregaApp {
       removeCustomLogo: false,
       customTheme: proj.customTheme || 'dark',
       allowClientViewSwitch: Boolean(proj.allowClientViewSwitch),
-      showPageHeader: proj.showPageHeader !== false,
+      showPageHeader: Boolean(proj.showPageHeader === true),
       customUrl: proj.customUrl || ''
     };
     this.updateCustomizeTriggerState('btnCustomizeEditProj', this._editProjCustomizeDraft);
@@ -13657,6 +13834,17 @@ class EntregaApp {
       }
     });
 
+    // Action 2.01: Definir foto como Capa da Galeria (Apenas Fotos, Modo Autor)
+    const btnSetGalleryCover = document.getElementById('ctxBtnSetGalleryCover');
+    btnSetGalleryCover?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const item = this.activeUniversalContextItem;
+      this.closeUniversalContextMenu();
+      if (item && item.type === 'file' && item.item && item.project && this.isPhotoItem(item.item)) {
+        await this.setGalleryCoverPhoto(item.project, item.item, null);
+      }
+    });
+
     // Action 2.02: Fixar (Pastas/Subpastas -> Novo Diretório)
     const btnPin = document.getElementById('ctxBtnPin');
     btnPin?.addEventListener('click', (e) => {
@@ -13901,6 +14089,18 @@ class EntregaApp {
     const btnEdit = document.getElementById('ctxBtnEdit');
     if (btnEdit) {
       btnEdit.style.display = isAuthor ? 'flex' : 'none';
+    }
+
+    // Definir como Capa da Galeria (exclusivo do Autor em Fotos):
+    const btnSetGalleryCover = document.getElementById('ctxBtnSetGalleryCover');
+    const txtSetGalleryCover = document.getElementById('ctxBtnSetGalleryCoverText');
+    if (btnSetGalleryCover) {
+      const canBeGalleryCover = isAuthor && ctxItem.type === 'file' && ctxItem.item && this.isPhotoItem(ctxItem.item);
+      btnSetGalleryCover.style.display = canBeGalleryCover ? 'flex' : 'none';
+      if (canBeGalleryCover && txtSetGalleryCover && ctxItem.project) {
+        const isCurrentCover = ctxItem.project.coverPhotoId === ctxItem.item.id;
+        txtSetGalleryCover.textContent = isCurrentCover ? 'Remover como Capa' : 'Definir como Capa';
+      }
     }
 
     // Fixar: Visível APENAS para pastas/subpastas e exclusivo do Autor
@@ -15073,7 +15273,7 @@ class EntregaApp {
           customTitle: custDraft.customTitle || '',
           customTheme: custDraft.customTheme || 'dark',
           allowClientViewSwitch: photoMosaic ? Boolean(custDraft.allowClientViewSwitch) : false,
-          showPageHeader: custDraft.showPageHeader !== false,
+          showPageHeader: Boolean(custDraft.showPageHeader === true),
           customUrl: custDraft.customUrl || '',
           customLogoBase64: custDraft.customLogoBase64 || undefined,
           year: currentYear
@@ -15164,7 +15364,7 @@ class EntregaApp {
           customTitle: custDraft.customTitle !== undefined ? custDraft.customTitle : (targetProject.customTitle || ''),
           customTheme: custDraft.customTheme || targetProject.customTheme || 'dark',
           allowClientViewSwitch: photoMosaic ? Boolean(custDraft.allowClientViewSwitch) : false,
-          showPageHeader: custDraft.showPageHeader !== undefined ? custDraft.showPageHeader : (targetProject.showPageHeader !== false),
+          showPageHeader: custDraft.showPageHeader !== undefined ? Boolean(custDraft.showPageHeader) : Boolean(targetProject.showPageHeader === true),
           customUrl: custDraft.customUrl !== undefined ? custDraft.customUrl : (targetProject.customUrl || '')
         };
         if (custDraft.removeCustomLogo) {
@@ -15340,7 +15540,7 @@ class EntregaApp {
           customTitle: folderCustDraft.customTitle !== undefined ? folderCustDraft.customTitle : (folder.customTitle || ''),
           customTheme: folderCustDraft.customTheme || folder.customTheme || 'dark',
           allowClientViewSwitch: photoMosaic ? Boolean(folderCustDraft.allowClientViewSwitch) : false,
-          showPageHeader: folderCustDraft.showPageHeader !== undefined ? folderCustDraft.showPageHeader : (folder.showPageHeader !== false),
+          showPageHeader: folderCustDraft.showPageHeader !== undefined ? Boolean(folderCustDraft.showPageHeader) : Boolean(folder.showPageHeader === true),
           customUrl: folderCustDraft.customUrl !== undefined ? folderCustDraft.customUrl : (folder.customUrl || '')
         };
         if (folderCustDraft.removeCustomLogo) {

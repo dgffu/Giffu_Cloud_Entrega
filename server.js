@@ -218,7 +218,7 @@ function applyMirror(target, draft) {
     if (f.password === undefined && prev.password) f.password = prev.password;
     if (f.color === undefined && prev.color) f.color = prev.color;
     if (f.photoMosaic === undefined && prev.photoMosaic !== undefined) f.photoMosaic = prev.photoMosaic;
-    ['customTitle', 'customLogoUrl', 'customTheme', 'allowClientViewSwitch', 'showPageHeader', 'customUrl', 'sortOrder'].forEach(k => {
+    ['customTitle', 'customLogoUrl', 'customTheme', 'allowClientViewSwitch', 'showPageHeader', 'customUrl', 'sortOrder', 'coverPhotoId'].forEach(k => {
       if (f[k] === undefined && prev[k] !== undefined) f[k] = prev[k];
     });
     f._prevOrder = (typeof prev.sortOrder === 'number') ? prev.sortOrder : prev._prevIdx;
@@ -417,8 +417,8 @@ function buildSafeClientPayload(req, { project, userDb, userId, type = 'project'
       customLogoUrl: (lockedFolObj && lockedFolObj.customLogoUrl) || project.customLogoUrl || '',
       customTheme: (lockedFolObj && lockedFolObj.customTheme) || project.customTheme || 'dark',
       showPageHeader: (lockedFolObj && lockedFolObj.showPageHeader !== undefined)
-        ? lockedFolObj.showPageHeader
-        : (project.showPageHeader !== undefined ? project.showPageHeader : true),
+        ? Boolean(lockedFolObj.showPageHeader)
+        : Boolean(project.showPageHeader),
       allowClientViewSwitch: (lockedFolObj && lockedFolObj.allowClientViewSwitch !== undefined)
         ? lockedFolObj.allowClientViewSwitch
         : Boolean(project.allowClientViewSwitch),
@@ -802,7 +802,7 @@ app.post('/api/projects', requireAuthor, async (req, res) => {
     customTitle: customTitle ? String(customTitle).trim() : '',
     customTheme: (customTheme === 'light' || customTheme === 'dark') ? customTheme : 'dark',
     allowClientViewSwitch: Boolean(allowClientViewSwitch),
-    showPageHeader: showPageHeader !== undefined ? Boolean(showPageHeader) : true,
+    showPageHeader: Boolean(showPageHeader),
     customUrl: customUrl ? storage.sanitizeCustomUrl(customUrl) : '',
     customLogoUrl: '',
     createdAt: new Date().toISOString(),
@@ -1278,6 +1278,41 @@ app.get('/api/logos/:fileName', (req, res) => {
   res.setHeader('Content-Type', 'image/png');
   res.setHeader('Cache-Control', 'public, max-age=2592000');
   fs.createReadStream(filePath).pipe(res);
+});
+
+// 3.1.3c Definir ou remover foto como Capa da Galeria (diretório ou pasta)
+app.put('/api/projects/:id/gallery-cover', requireAuthor, (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const project = (userDb.projects || []).find(p => p.id === req.params.id);
+  if (!project) return res.status(404).json({ error: 'Projeto não encontrado' });
+
+  const { photoId, folderId } = req.body || {};
+  const cleanPhotoId = photoId ? String(photoId).trim() : '';
+
+  if (cleanPhotoId) {
+    const exists = (project.videos || []).find(v => v.id === cleanPhotoId);
+    if (!exists) return res.status(404).json({ error: 'Foto não encontrada neste diretório' });
+  }
+
+  if (folderId) {
+    const folder = (project.folders || []).find(f => f.id === folderId);
+    if (!folder) return res.status(404).json({ error: 'Pasta não encontrada' });
+    if (cleanPhotoId) {
+      folder.coverPhotoId = cleanPhotoId;
+    } else {
+      delete folder.coverPhotoId;
+    }
+  } else {
+    if (cleanPhotoId) {
+      project.coverPhotoId = cleanPhotoId;
+    } else {
+      delete project.coverPhotoId;
+    }
+  }
+
+  project.updatedAt = new Date().toISOString();
+  storage.saveUserDb(req.user.id, userDb);
+  res.json({ success: true, coverPhotoId: cleanPhotoId || null, project });
 });
 
 // 3.1.3b Reordenar arquivos (fotos/vídeos) e subpastas na galeria (Modo Administrador)
@@ -5108,7 +5143,7 @@ app.post('/api/settings', requireAuthor, (req, res) => {
   res.json(userDb.settings);
 });
 
-function sendHtmlWithTitle(reqOrRes, resOrTitle, pageTitle, hideBrand = true, authorName = 'Giffú', authorColor = '#FF5400', ogImageUrl = null) {
+function sendHtmlWithTitle(reqOrRes, resOrTitle, pageTitle, hideBrand = true, authorName = 'Giffú', authorColor = '#FF5400', ogImageUrl = null, clientBootOpts = null) {
   let req, res;
   if (reqOrRes && reqOrRes.get && reqOrRes.headers) {
     req = reqOrRes;
@@ -5122,6 +5157,19 @@ function sendHtmlWithTitle(reqOrRes, resOrTitle, pageTitle, hideBrand = true, au
   try {
     const htmlPath = path.join(__dirname, 'public', 'index.html');
     let html = fs.readFileSync(htmlPath, 'utf-8');
+
+    if (clientBootOpts && clientBootOpts.isClientRoute) {
+      const bootTheme = clientBootOpts.customTheme === 'light' ? 'light' : 'dark';
+      const hideHdrClass = clientBootOpts.showPageHeader ? '' : ' client-hide-page-header';
+      html = html.replace(
+        /<html\s+lang="pt-BR"\s+data-theme="dark">/i,
+        `<html lang="pt-BR" data-theme="${bootTheme}" class="client-boot-loading">`
+      );
+      html = html.replace(
+        /<body>/i,
+        `<body data-client-custom-theme="${bootTheme}" class="client-boot-loading${hideHdrClass}">`
+      );
+    }
     const safeTitle = (pageTitle || (hideBrand ? 'Cloud' : `${authorName} Cloud`))
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
@@ -5206,7 +5254,14 @@ app.get('/entrega/:slug', (req, res) => {
     } else {
       ogImageUrl = getOgImageUrl(req, userDb, { code: codeOrSlug, proj: project.slug || project.id });
     }
-    return sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl);
+    let clientTheme = (project && project.customTheme === 'light') ? 'light' : 'dark';
+    let clientShowHeader = Boolean(project && project.showPageHeader === true);
+    if (type === 'folder' && folderId) {
+      const f = (project.folders || []).find(fol => fol.id === folderId || fol.shortCode === codeOrSlug || (fol.customUrl && fol.customUrl === codeOrSlug.toLowerCase()));
+      if (f && f.customTheme) clientTheme = f.customTheme === 'light' ? 'light' : 'dark';
+      if (f && typeof f.showPageHeader === 'boolean') clientShowHeader = f.showPageHeader;
+    }
+    return sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl, { isClientRoute: true, customTheme: clientTheme, showPageHeader: clientShowHeader });
   }
 
   const found = storage.findProjectBySlug(codeOrSlug);
@@ -5216,9 +5271,9 @@ app.get('/entrega/:slug', (req, res) => {
   const authorColor = (userDb && userDb.settings && userDb.settings.defaultColor) || '#FF5400';
   const hideBrand = proj ? (proj.hideBrandName !== false) : true;
   const defaultTitle = hideBrand ? 'Cloud' : `${authorName} Cloud`;
-  const title = proj ? proj.name : defaultTitle;
+  const title = proj ? (proj.customTitle || proj.name) : defaultTitle;
   const ogImageUrl = proj ? getOgImageUrl(req, userDb, { proj: proj.slug || proj.id }) : null;
-  sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl);
+  sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl, { isClientRoute: true, customTheme: (proj && proj.customTheme === 'light') ? 'light' : 'dark', showPageHeader: Boolean(proj && proj.showPageHeader === true) });
 });
 
 // Rota para shortlinks diretos ou slugs (ex: /59j640 ou /39ak804 ou /j3j643508j)
@@ -5259,7 +5314,14 @@ app.get('/:code', (req, res, next) => {
     } else {
       ogImageUrl = getOgImageUrl(req, userDb, { code: rawCode, proj: project.slug || project.id });
     }
-    return sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl);
+    let clientTheme = (project && project.customTheme === 'light') ? 'light' : 'dark';
+    let clientShowHeader = Boolean(project && project.showPageHeader === true);
+    if (type === 'folder' && folderId) {
+      const f = (project.folders || []).find(fol => fol.id === folderId || fol.shortCode === code || (fol.customUrl && fol.customUrl === code));
+      if (f && f.customTheme) clientTheme = f.customTheme === 'light' ? 'light' : 'dark';
+      if (f && typeof f.showPageHeader === 'boolean') clientShowHeader = f.showPageHeader;
+    }
+    return sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl, { isClientRoute: true, customTheme: clientTheme, showPageHeader: clientShowHeader });
   }
   next();
 });
@@ -5294,7 +5356,14 @@ app.get('/:year/:slug', (req, res, next) => {
     const defaultTitle = hideBrand ? 'Cloud' : `${authorName} Cloud`;
     const title = proj ? proj.name : defaultTitle;
     const ogImageUrl = proj ? getOgImageUrl(req, userDb, { proj: proj.slug || proj.id }) : null;
-    return sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl);
+    let clientTheme = (project && project.customTheme === 'light') ? 'light' : 'dark';
+    let clientShowHeader = Boolean(project && project.showPageHeader === true);
+    if (type === 'folder' && folderId) {
+      const f = (project.folders || []).find(fol => fol.id === folderId || fol.shortCode === code || (fol.customUrl && fol.customUrl === code));
+      if (f && f.customTheme) clientTheme = f.customTheme === 'light' ? 'light' : 'dark';
+      if (f && typeof f.showPageHeader === 'boolean') clientShowHeader = f.showPageHeader;
+    }
+    return sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl, { isClientRoute: true, customTheme: clientTheme, showPageHeader: clientShowHeader });
   }
   next();
 });
@@ -5316,7 +5385,14 @@ app.get('/:year/:slug/:videoId', (req, res, next) => {
     const ogImageUrl = video
       ? getOgImageUrl(req, userDb, { drive: video.driveFileId, video: video.id, proj: proj ? (proj.slug || proj.id) : '' })
       : (proj ? getOgImageUrl(req, userDb, { proj: proj.slug || proj.id }) : null);
-    return sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl);
+    let clientTheme = (project && project.customTheme === 'light') ? 'light' : 'dark';
+    let clientShowHeader = Boolean(project && project.showPageHeader === true);
+    if (type === 'folder' && folderId) {
+      const f = (project.folders || []).find(fol => fol.id === folderId || fol.shortCode === code || (fol.customUrl && fol.customUrl === code));
+      if (f && f.customTheme) clientTheme = f.customTheme === 'light' ? 'light' : 'dark';
+      if (f && typeof f.showPageHeader === 'boolean') clientShowHeader = f.showPageHeader;
+    }
+    return sendHtmlWithTitle(req, res, title, hideBrand, authorName, authorColor, ogImageUrl, { isClientRoute: true, customTheme: clientTheme, showPageHeader: clientShowHeader });
   }
   next();
 });

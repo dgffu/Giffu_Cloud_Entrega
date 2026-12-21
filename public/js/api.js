@@ -274,6 +274,19 @@ const API = {
     return await res.json();
   },
 
+  async setGalleryCover(projectId, photoId, folderId = null) {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/gallery-cover`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ photoId, folderId })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Erro ao definir capa da galeria');
+    }
+    return await res.json();
+  },
+
   async downloadPreflight(projectId, itemIds = [], password = '') {
     const headers = { 'Content-Type': 'application/json' };
     if (password) headers['x-project-password'] = password;

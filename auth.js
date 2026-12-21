@@ -261,7 +261,10 @@ function createAuth(storageModule) {
 
     // 1) Inicia o login: redireciona ao Google
     app.get('/api/auth/google/start', loginRateLimit, (req, res) => {
-      const mode = req.query.mode === 'author' ? 'author' : 'client';
+      const rawMode = String(req.query.mode || 'client');
+      const mode = rawMode === 'author'
+        ? 'author'
+        : (rawMode === 'add_google_account' ? 'add_google_account' : 'client');
       const cfg = google.getOAuthConfig();
       if (!cfg.configured) {
         return sendAuthResult(res, {
@@ -270,26 +273,40 @@ function createAuth(storageModule) {
         });
       }
 
+      if (mode === 'add_google_account' && (!req.user || !req.user.id)) {
+        return sendAuthResult(res, {
+          ok: false, mode,
+          error: 'Faça login primeiro para conectar outra conta Google.'
+        });
+      }
+
       const state = crypto.randomBytes(24).toString('base64url');
       const verifier = crypto.randomBytes(48).toString('base64url');
       const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
 
       appendCookie(req, res, OAUTH_COOKIE,
-        encodeSigned({ state, verifier, mode, exp: Date.now() + OAUTH_TTL_MS }),
+        encodeSigned({
+          state,
+          verifier,
+          mode,
+          ownerUserId: mode === 'add_google_account' ? req.user.id : null,
+          exp: Date.now() + OAUTH_TTL_MS
+        }),
         { maxAgeSec: OAUTH_TTL_MS / 1000, cookiePath: '/api/auth/google' });
 
+      const needsDriveScope = mode === 'author' || mode === 'add_google_account';
       const params = new URLSearchParams({
         client_id: cfg.clientId,
         redirect_uri: `${baseUrl(req)}/api/auth/google/callback`,
         response_type: 'code',
-        scope: mode === 'author' ? `${google.SCOPE_BASIC} ${google.SCOPE_DRIVE}` : google.SCOPE_BASIC,
+        scope: needsDriveScope ? `${google.SCOPE_BASIC} ${google.SCOPE_DRIVE}` : google.SCOPE_BASIC,
         state,
         code_challenge: challenge,
         code_challenge_method: 'S256'
       });
 
       const switchAccount = req.query.switch === '1';
-      if (mode === 'author') {
+      if (needsDriveScope) {
         params.set('access_type', 'offline'); // necessário para o refresh_token do Drive
         params.set('prompt', 'consent select_account');
       } else if (switchAccount) {
@@ -306,7 +323,9 @@ function createAuth(storageModule) {
       const flow = decodeSigned(cookies[OAUTH_COOKIE]);
       appendCookie(req, res, OAUTH_COOKIE, '', { maxAgeSec: 0, cookiePath: '/api/auth/google' });
 
-      const mode = flow && flow.mode === 'author' ? 'author' : 'client';
+      const mode = flow && flow.mode === 'author'
+        ? 'author'
+        : (flow && flow.mode === 'add_google_account' ? 'add_google_account' : 'client');
       const fail = (error) => sendAuthResult(res, { ok: false, mode, error });
 
       const { code, state, error } = req.query;
@@ -360,10 +379,75 @@ function createAuth(storageModule) {
           avatar: avatarUrl
         };
 
+        const hasDriveScope = String(tokens.scope || '').includes('https://www.googleapis.com/auth/drive');
+
+        // Fluxo para conectar uma conta Google adicional à conta logada (espelhamento multi-contas)
+        if (mode === 'add_google_account') {
+          if (!flow.ownerUserId) {
+            return fail('Sessão principal não identificada. Faça login novamente.');
+          }
+          if (!hasDriveScope) {
+            return fail('Permita o acesso ao Google Drive para espelhar esta conta.');
+          }
+
+          const ownerDb = storage.getUserDb(flow.ownerUserId);
+          if (!ownerDb) {
+            return fail('Conta principal não encontrada.');
+          }
+          if (!Array.isArray(ownerDb.connectedAccounts)) {
+            ownerDb.connectedAccounts = [];
+          }
+
+          const existingAcc = ownerDb.connectedAccounts.find(
+            a => a.provider === 'google' && String(a.email || '').toLowerCase() === profile.email
+          );
+          const refreshToken = tokens.refresh_token ||
+            (existingAcc && existingAcc.driveTokens && existingAcc.driveTokens.refresh_token) || null;
+
+          if (!refreshToken) {
+            return fail('O Google não enviou permissão offline. Remova o acesso anterior em myaccount.google.com/permissions e tente novamente.');
+          }
+
+          const driveTokens = {
+            email: profile.email,
+            refresh_token: refreshToken,
+            access_token: tokens.access_token,
+            expiry_date: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
+            scope: tokens.scope,
+            connectedAt: new Date().toISOString()
+          };
+
+          let savedAccountId;
+          if (existingAcc) {
+            existingAcc.name = profile.name || existingAcc.name || profile.email;
+            existingAcc.avatar = profile.avatar || existingAcc.avatar || '';
+            existingAcc.driveTokens = driveTokens;
+            existingAcc.status = 'connected';
+            existingAcc.updatedAt = new Date().toISOString();
+            savedAccountId = existingAcc.id;
+          } else {
+            savedAccountId = `acc-google-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            ownerDb.connectedAccounts.push({
+              id: savedAccountId,
+              provider: 'google',
+              name: profile.name || profile.email,
+              email: profile.email,
+              avatar: profile.avatar || '',
+              status: 'connected',
+              driveTokens,
+              connectedAt: new Date().toISOString(),
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            });
+          }
+
+          storage.saveUserDb(flow.ownerUserId, ownerDb);
+          return sendAuthResult(res, { ok: true, mode: 'add_google_account', accountId: savedAccountId, email: profile.email });
+        }
+
         // Toda conta Google é única e possui seu próprio banco de usuário (podendo atuar como autor de seus projetos ou cliente em links recebidos)
         const { userDb, userId } = storage.getOrCreateUserDb(profile);
         const sessionUserId = userId;
-        const hasDriveScope = String(tokens.scope || '').includes('https://www.googleapis.com/auth/drive');
 
         if (mode === 'author') {
           if (!hasDriveScope) {

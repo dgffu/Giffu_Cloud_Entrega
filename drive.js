@@ -58,9 +58,12 @@ async function driveGet(readDB, pathAndQuery) {
   return res.json;
 }
 
-const FILE_FIELDS = 'id,name,mimeType,size,hasThumbnail,thumbnailLink,ownedByMe,owners(emailAddress,me),capabilities(canEdit,canAddChildren),videoMediaMetadata(width,height,durationMillis),imageMediaMetadata(width,height,rotation),shortcutDetails(targetId,targetMimeType)';
+const FILE_FIELDS = 'id,name,mimeType,size,parents,hasThumbnail,thumbnailLink,ownedByMe,owners(emailAddress,me),capabilities(canEdit,canAddChildren),videoMediaMetadata(width,height,durationMillis),imageMediaMetadata(width,height,rotation),shortcutDetails(targetId,targetMimeType)';
 
 async function getItem(readDB, id) {
+  if (id === 'root') {
+    return await driveGet(readDB, `files/root?fields=${encodeURIComponent('id,name,mimeType,parents,ownedByMe,capabilities(canEdit,canAddChildren)')}`);
+  }
   if (!ID_RE.test(id)) throw makeError('Link do Google Drive inválido.', 'DRIVE_BAD_LINK', 400);
   let item = await driveGet(readDB, `files/${id}?supportsAllDrives=true&fields=${encodeURIComponent(FILE_FIELDS)}`);
   if (item.mimeType === 'application/vnd.google-apps.shortcut' && item.shortcutDetails) {
@@ -70,6 +73,210 @@ async function getItem(readDB, id) {
     );
   }
   return item;
+}
+
+// Lista pastas e arquivos em formato de streaming (página por página) diretamente da conta conectada
+async function streamListChildren(readDB, folderId = 'root', { section = 'my_drive', pageSize = 150, classifyResolution = null, accountId = 'primary-google' } = {}, onChunk = null) {
+  const isFolderMime = (m) => m === 'application/vnd.google-apps.folder';
+  const isShortcutMime = (m) => m === 'application/vnd.google-apps.shortcut';
+  const isGoogleDocOrNative = (m) => String(m || '').startsWith('application/vnd.google-apps.');
+
+  let pageToken = '';
+  let page = 0;
+  let totalFolders = 0;
+  let totalItems = 0;
+  const allFolders = [];
+  const allItems = [];
+
+  if (section === 'shared_drives' && (!folderId || folderId === 'root' || folderId === 'shared_drives')) {
+    do {
+      const params = new URLSearchParams({
+        pageSize: '100',
+        fields: 'nextPageToken,drives(id,name)'
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+      const json = await driveGet(readDB, `drives?${params.toString()}`);
+      const chunkFolders = (json.drives || []).map(d => ({
+        id: d.id,
+        name: d.name,
+        parentId: 'shared_drives',
+        path: d.name,
+        isSharedDrive: true,
+        accountId
+      }));
+      totalFolders += chunkFolders.length;
+      allFolders.push(...chunkFolders);
+      page++;
+      pageToken = json.nextPageToken || '';
+      if (onChunk) {
+        await onChunk({ folders: chunkFolders, items: [], page, hasMore: Boolean(pageToken) });
+      }
+    } while (pageToken && page < 20);
+    return { folders: allFolders, items: allItems, totalFolders, totalItems };
+  }
+
+  const targetFolderId = (!folderId || folderId === 'root') ? 'root' : folderId;
+  const query = (section === 'shared' && targetFolderId === 'root')
+    ? 'sharedWithMe = true and trashed = false'
+    : `'${targetFolderId}' in parents and trashed = false`;
+
+  do {
+    const params = new URLSearchParams({
+      q: query,
+      fields: `nextPageToken,files(${FILE_FIELDS})`,
+      pageSize: String(Math.min(500, Math.max(20, pageSize))),
+      orderBy: 'folder,name',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true'
+    });
+    if (pageToken) params.set('pageToken', pageToken);
+    const json = await driveGet(readDB, `files?${params.toString()}`);
+    const rawFiles = json.files || [];
+
+    const chunkFolders = [];
+    const chunkItems = [];
+
+    for (const raw of rawFiles) {
+      const childName = String(raw.name || '').trim();
+      if (!childName || childName.startsWith('.') || childName.toLowerCase() === 'zomments' || childName.toLowerCase() === '.cloud_stream') {
+        continue;
+      }
+
+      let effectiveId = raw.id;
+      let effectiveMime = raw.mimeType;
+      if (isShortcutMime(raw.mimeType) && raw.shortcutDetails && raw.shortcutDetails.targetId) {
+        effectiveId = raw.shortcutDetails.targetId;
+        effectiveMime = raw.shortcutDetails.targetMimeType || raw.mimeType;
+      }
+
+      if (isFolderMime(effectiveMime)) {
+        chunkFolders.push({
+          id: effectiveId,
+          name: childName,
+          parentId: targetFolderId,
+          path: childName,
+          accountId,
+          ownedByMe: Boolean(raw.ownedByMe),
+          canEdit: Boolean(raw.capabilities && (raw.capabilities.canEdit || raw.capabilities.canAddChildren))
+        });
+      } else if (!isGoogleDocOrNative(effectiveMime)) {
+        const normalizedRaw = effectiveId !== raw.id ? { ...raw, id: effectiveId, mimeType: effectiveMime } : raw;
+        const formatted = formatDriveItem(normalizedRaw, targetFolderId, '', classifyResolution);
+        formatted.accountId = accountId;
+        if (accountId && accountId !== 'primary-google') {
+          const sep = (u) => u && u.includes('?') ? '&' : '?';
+          if (formatted.url) formatted.url = `${formatted.url}${sep(formatted.url)}accountId=${encodeURIComponent(accountId)}`;
+          if (formatted.previewUrl) formatted.previewUrl = `${formatted.previewUrl}${sep(formatted.previewUrl)}accountId=${encodeURIComponent(accountId)}`;
+          if (formatted.thumbnailUrl) formatted.thumbnailUrl = `${formatted.thumbnailUrl}${sep(formatted.thumbnailUrl)}accountId=${encodeURIComponent(accountId)}`;
+        }
+        chunkItems.push(formatted);
+      }
+    }
+
+    totalFolders += chunkFolders.length;
+    totalItems += chunkItems.length;
+    allFolders.push(...chunkFolders);
+    allItems.push(...chunkItems);
+    page++;
+    pageToken = json.nextPageToken || '';
+
+    if (onChunk) {
+      await onChunk({ folders: chunkFolders, items: chunkItems, page, hasMore: Boolean(pageToken) });
+    }
+  } while (pageToken && (totalFolders + totalItems) < 5000);
+
+  return { folders: allFolders, items: allItems, totalFolders, totalItems };
+}
+
+async function searchDriveItems(readDB, queryText, { folderId = null, classifyResolution = null, accountId = 'primary-google', pageSize = 100 } = {}) {
+  const safeQ = String(queryText || '').trim().replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  if (!safeQ) return { folders: [], items: [] };
+
+  let q = `name contains '${safeQ}' and trashed = false`;
+  if (folderId && folderId !== 'root' && ID_RE.test(folderId)) {
+    q = `'${folderId}' in parents and name contains '${safeQ}' and trashed = false`;
+  }
+
+  const params = new URLSearchParams({
+    q,
+    fields: `files(${FILE_FIELDS})`,
+    pageSize: String(Math.min(200, Math.max(20, pageSize))),
+    orderBy: 'folder,name',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true'
+  });
+
+  const json = await driveGet(readDB, `files?${params.toString()}`);
+  const isFolderMime = (m) => m === 'application/vnd.google-apps.folder';
+  const isGoogleDocOrNative = (m) => String(m || '').startsWith('application/vnd.google-apps.');
+
+  const folders = [];
+  const items = [];
+  for (const raw of (json.files || [])) {
+    const childName = String(raw.name || '').trim();
+    if (!childName || childName.startsWith('.') || childName.toLowerCase() === 'zomments' || childName.toLowerCase() === '.cloud_stream') continue;
+    const parentRef = (Array.isArray(raw.parents) && raw.parents[0]) || folderId || 'root';
+    if (isFolderMime(raw.mimeType)) {
+      folders.push({ id: raw.id, name: childName, parentId: parentRef, path: childName, accountId });
+    } else if (!isGoogleDocOrNative(raw.mimeType)) {
+      const formatted = formatDriveItem(raw, parentRef, '', classifyResolution);
+      formatted.accountId = accountId;
+      if (accountId && accountId !== 'primary-google') {
+        const sep = (u) => u && u.includes('?') ? '&' : '?';
+        if (formatted.url) formatted.url = `${formatted.url}${sep(formatted.url)}accountId=${encodeURIComponent(accountId)}`;
+        if (formatted.previewUrl) formatted.previewUrl = `${formatted.previewUrl}${sep(formatted.previewUrl)}accountId=${encodeURIComponent(accountId)}`;
+        if (formatted.thumbnailUrl) formatted.thumbnailUrl = `${formatted.thumbnailUrl}${sep(formatted.thumbnailUrl)}accountId=${encodeURIComponent(accountId)}`;
+      }
+      items.push(formatted);
+    }
+  }
+  return { folders, items };
+}
+
+async function createSubfolder(readDB, parentFolderId, folderName) {
+  const token = await google.getDriveAccessToken(readDB);
+  const cleanName = String(folderName || '').trim();
+  if (!cleanName) throw makeError('Nome da pasta é obrigatório.', 'BAD_NAME', 400);
+  const parents = (parentFolderId && parentFolderId !== 'root') ? [parentFolderId] : ['root'];
+  const body = JSON.stringify({
+    name: cleanName,
+    mimeType: 'application/vnd.google-apps.folder',
+    parents
+  });
+  const res = await google.request('https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name,mimeType,parents', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(body)
+    },
+    body
+  });
+  if ((res.status === 200 || res.status === 201) && res.json && res.json.id) {
+    return res.json;
+  }
+  throw translateApiError(res);
+}
+
+async function getFolderAncestors(readDB, folderId, maxDepth = 10) {
+  if (!folderId || folderId === 'root' || !ID_RE.test(folderId)) return [];
+  const trail = [];
+  let currId = folderId;
+  const visited = new Set();
+  for (let i = 0; i < maxDepth && currId && !visited.has(currId); i++) {
+    visited.add(currId);
+    try {
+      const info = await driveGet(readDB, `files/${currId}?supportsAllDrives=true&fields=id,name,parents,mimeType`);
+      if (!info || !info.id) break;
+      trail.unshift({ id: info.id, name: info.name, parentId: (info.parents && info.parents[0]) || null });
+      const nextParent = info.parents && info.parents[0];
+      if (!nextParent || nextParent === 'root') break;
+      currId = nextParent;
+    } catch (e) {
+      break;
+    }
+  }
+  return trail;
 }
 
 async function listChildren(readDB, folderId) {
@@ -1111,6 +1318,11 @@ function getUnavailablePictureSvg() {
 
 module.exports = {
   extractFileId,
+  getItem,
+  streamListChildren,
+  searchDriveItems,
+  createSubfolder,
+  getFolderAncestors,
   mirrorFolder,
   streamFile,
   getFileStream,

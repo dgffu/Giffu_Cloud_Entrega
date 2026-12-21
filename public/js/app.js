@@ -1301,6 +1301,9 @@ class EntregaApp {
     this.sidebarCollapsedYears = this.loadCollapsedYears();
     this.sidebarCollapsedCategories = this.loadCollapsedCategories();
     this.unlockedPasswords = {};
+    this.cloudBrowseState = null;
+    this.sidebarTreeCache = new Map();
+    this.sidebarExpandedTreeNodes = new Set(['primary-google::my_drive::root']);
     window.APP = this;
     window.app = this;
 
@@ -3239,12 +3242,12 @@ class EntregaApp {
       }
     }
 
-    // Sem parâmetro de projeto no modo autor: sempre retorna ao dashboard lobby do autor
+    // Sem parâmetro de projeto no modo autor: abre diretamente o espelhamento em streaming da conta principal
     this.selectedProject = null;
     this.selectedVideo = null;
     this.currentFolderId = null;
-    this.currentView = 'author_lobby';
-    this.render();
+    const primaryAccId = (this.data && this.data.primaryAccount && this.data.primaryAccount.id) || 'primary-google';
+    this.openCloudFolder(primaryAccId, 'root', { section: 'my_drive', pushHistory: false });
   }
 
   isCommentsAllowedForFolder(folder, project) {
@@ -3867,7 +3870,11 @@ class EntregaApp {
     if (this.currentView === 'client_player') {
       this.renderPlayerDetailView(mainContainer);
     } else if (this.currentView === 'author_lobby' || (!this.isClientMode && !this.selectedProject)) {
-      this.renderDirectoryLobby(mainContainer);
+      if (this.lobbyCategoryFilter && this.lobbyCategoryFilter !== 'all') {
+        this.renderCategoryFavoritesView(mainContainer, this.lobbyCategoryFilter);
+      } else {
+        this.renderDirectoryLobby(mainContainer);
+      }
     } else {
       this.renderGalleryView(mainContainer);
     }
@@ -4129,13 +4136,15 @@ class EntregaApp {
     this.mediaFilter = 'all';
     this.isClientMode = false;
     this.currentView = 'author_lobby';
+    this.lobbyCategoryFilter = 'all';
+    const primaryAccId = (this.data && this.data.primaryAccount && this.data.primaryAccount.id) || 'primary-google';
     this.authorSession = this.loadAuthorSession();
     window.history.pushState({}, '', '/author');
     await this.fetchData();
     if (this.notificationsManager) {
       this.notificationsManager.fetchNotifications({ triggerToast: false });
     }
-    this.render();
+    this.openCloudFolder(primaryAccId, 'root', { section: 'my_drive', pushHistory: false });
   }
 
   openProject(proj, initialFolderId = null) {
@@ -4724,222 +4733,1110 @@ class EntregaApp {
     return archivedCount === 0;
   }
 
+  // =========================================================================
+  // AirExplorer Direct Account Mirroring, Streaming & Category Bookmarks
+  // =========================================================================
+
+  getAllConnectedAccounts() {
+    const list = [];
+    const primary = (this.data && this.data.primaryAccount) || {
+      id: 'primary-google',
+      provider: 'google',
+      name: (this.authorSession && this.authorSession.name) || 'Google Drive',
+      email: (this.authorSession && this.authorSession.email) || (this.data?.settings?.authorEmail || ''),
+      avatar: (this.authorSession && this.authorSession.avatar) || '',
+      isPrimary: true,
+      status: 'connected'
+    };
+    list.push(primary);
+    const extra = (this.data && Array.isArray(this.data.connectedAccounts)) ? this.data.connectedAccounts : [];
+    extra.forEach(acc => {
+      if (acc && acc.id && acc.id !== 'primary-google') {
+        list.push(acc);
+      }
+    });
+    return list;
+  }
+
+  getAccountById(accountId) {
+    const cleanId = accountId || 'primary-google';
+    return this.getAllConnectedAccounts().find(a => a.id === cleanId) || this.getAllConnectedAccounts()[0];
+  }
+
+  findLinkedClientInfo(driveId) {
+    if (!driveId || !this.data || !Array.isArray(this.data.projects)) return null;
+    const projects = [
+      ...this.data.projects.filter(p => !p.archived),
+      ...this.data.projects.filter(p => p.archived)
+    ];
+
+    for (const p of projects) {
+      const isFileProj = Boolean(p.isFile || p.isIsolatedFile);
+      if (isFileProj) {
+        const vid = (p.videos && p.videos[0]) || null;
+        if ((vid && vid.driveFileId === driveId) || p.driveFolderId === driveId) {
+          const code = p.customUrl || p.shortCode || p.slug;
+          return {
+            hasLink: true,
+            type: 'file',
+            project: p,
+            video: vid,
+            code,
+            url: `${window.location.origin}/${code}`
+          };
+        }
+      } else if (p.driveFolderId === driveId) {
+        const code = p.customUrl || p.shortCode || p.slug;
+        return {
+          hasLink: true,
+          type: 'project',
+          project: p,
+          code,
+          url: `${window.location.origin}/${code}`
+        };
+      }
+
+      const matchedFolder = (p.folders || []).find(f => f.id === driveId);
+      if (matchedFolder) {
+        const code = matchedFolder.customUrl || matchedFolder.shortCode || matchedFolder.id;
+        return {
+          hasLink: true,
+          type: 'folder',
+          project: p,
+          folder: matchedFolder,
+          code,
+          url: `${window.location.origin}/${code}`
+        };
+      }
+
+      const matchedVideo = (p.videos || []).find(v => v.driveFileId === driveId);
+      if (matchedVideo) {
+        const code = matchedVideo.shortCode || matchedVideo.id;
+        return {
+          hasLink: true,
+          type: 'file',
+          project: p,
+          video: matchedVideo,
+          code,
+          url: `${window.location.origin}/${code}`
+        };
+      }
+    }
+
+    return null;
+  }
+
+  getCategoryDisplayItems(cat) {
+    if (!cat) return [];
+    const results = [];
+    const seenKeys = new Set();
+    const allProjects = (this.data && Array.isArray(this.data.projects)) ? this.data.projects : [];
+    const activeProjects = allProjects.filter(p => !p.archived);
+
+    // 1. Itens explicitamente adicionados/arrastados para esta categoria
+    (cat.items || []).forEach(it => {
+      const proj = it.projectId
+        ? allProjects.find(p => p.id === it.projectId)
+        : (it.driveId ? this.findLinkedClientInfo(it.driveId)?.project || null : null);
+      const linkedInfo = it.driveId
+        ? this.findLinkedClientInfo(it.driveId)
+        : (proj ? {
+            hasLink: true,
+            type: (proj.isFile || proj.isIsolatedFile) ? 'file' : 'project',
+            project: proj,
+            code: proj.customUrl || proj.shortCode || proj.slug,
+            url: `${window.location.origin}/${proj.customUrl || proj.shortCode || proj.slug}`
+          } : null);
+      const dedupeKey = it.driveId || it.projectId || it.id;
+      if (dedupeKey && seenKeys.has(dedupeKey)) return;
+      if (dedupeKey) seenKeys.add(dedupeKey);
+      if (proj && proj.id) seenKeys.add(proj.id);
+      if (proj && proj.driveFolderId) seenKeys.add(proj.driveFolderId);
+
+      results.push({
+        id: it.id || dedupeKey,
+        itemKey: it.id || it.driveId || it.projectId,
+        accountId: it.accountId || (proj && proj.accountId) || 'primary-google',
+        provider: it.provider || (proj && proj.cloudProvider) || 'google',
+        driveId: it.driveId || (proj && (proj.isFile ? (proj.videos?.[0]?.driveFileId || proj.driveFolderId) : proj.driveFolderId)) || '',
+        itemType: it.itemType || ((proj && (proj.isFile || proj.isIsolatedFile)) ? 'file' : 'folder'),
+        fileType: it.fileType || (proj && proj.fileType) || (it.itemType === 'file' ? 'file' : 'folder'),
+        mimeType: it.mimeType || '',
+        name: (proj && proj.name) || it.name || 'Item',
+        project: proj || null,
+        projectId: (proj && proj.id) || it.projectId || null,
+        linkedInfo,
+        categoryId: cat.id,
+        categoryName: cat.name
+      });
+    });
+
+    // 2. Projetos existentes que pertencem a esta Categoria (preserva 100% dos links e pastas já existentes na barra lateral!)
+    activeProjects.forEach(p => {
+      if ((p.category || '') !== cat.name) return;
+      const isFileProj = Boolean(p.isFile || p.isIsolatedFile);
+      const vid = (p.videos && p.videos[0]) || null;
+      const driveId = isFileProj ? ((vid && vid.driveFileId) || p.driveFolderId || '') : (p.driveFolderId || '');
+      if (seenKeys.has(p.id) || (driveId && seenKeys.has(driveId))) return;
+      seenKeys.add(p.id);
+      if (driveId) seenKeys.add(driveId);
+
+      const code = p.customUrl || p.shortCode || p.slug;
+      results.push({
+        id: p.id,
+        itemKey: p.id,
+        accountId: p.accountId || 'primary-google',
+        provider: p.cloudProvider || 'google',
+        driveId,
+        itemType: isFileProj ? 'file' : 'folder',
+        fileType: isFileProj ? (p.fileType || (vid && (vid.itemType || vid.type)) || 'file') : 'folder',
+        mimeType: (vid && vid.mimeType) || '',
+        name: p.name,
+        project: p,
+        projectId: p.id,
+        linkedInfo: {
+          hasLink: true,
+          type: isFileProj ? 'file' : 'project',
+          project: p,
+          video: vid,
+          code,
+          url: `${window.location.origin}/${code}`
+        },
+        categoryId: cat.id,
+        categoryName: cat.name
+      });
+    });
+
+    results.sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { numeric: true, sensitivity: 'base' }));
+    return results;
+  }
+
+  async loadSidebarTreeNode(accountId, folderId = 'root', section = 'my_drive', { force = false } = {}) {
+    const nodeKey = `${accountId}::${section}::${folderId}`;
+    const existing = this.sidebarTreeCache.get(nodeKey);
+    if (!force && existing && (existing.loading || existing.loaded)) return;
+
+    const entry = { folders: [], loading: true, loaded: false, error: null };
+    this.sidebarTreeCache.set(nodeKey, entry);
+
+    try {
+      await window.API.streamAccountFolder(accountId, folderId, section, (ev) => {
+        if (ev.type === 'chunk' && Array.isArray(ev.folders) && ev.folders.length > 0) {
+          const seen = new Set(entry.folders.map(f => f.id));
+          ev.folders.forEach(f => {
+            if (!seen.has(f.id)) {
+              seen.add(f.id);
+              entry.folders.push(f);
+            }
+          });
+          this.renderSidebar();
+        } else if (ev.type === 'error') {
+          entry.error = ev.error || 'Erro ao carregar pastas';
+        }
+      });
+      entry.loading = false;
+      entry.loaded = true;
+    } catch (err) {
+      entry.loading = false;
+      entry.loaded = true;
+      entry.error = err.message || 'Erro ao carregar pastas';
+    }
+    this.renderSidebar();
+  }
+
+  async openCloudFolder(accountId = 'primary-google', folderId = 'root', { section = 'my_drive', folderName = '', ancestors = null, pushHistory = true, forceRefresh = false } = {}) {
+    if (this.playerInstance) {
+      this.playerInstance.destroy();
+      this.playerInstance = null;
+    }
+    this.cleanupPhotoFullscreen();
+    this.cleanupMosaicListeners();
+
+    // Cancela qualquer streaming anterior em andamento
+    if (this.cloudBrowseState && this.cloudBrowseState.abortController) {
+      try { this.cloudBrowseState.abortController.abort(); } catch (_) {}
+    }
+
+    const acc = this.getAccountById(accountId);
+    const effectiveAccountId = (acc && acc.id) || accountId || 'primary-google';
+    const cleanFolderId = folderId || 'root';
+
+    this.isClientMode = false;
+    this.selectedVideo = null;
+    this.scopedFolderId = null;
+    this.isIsolatedFile = false;
+    this.gallerySearchQuery = '';
+    this.isSelectionMode = false;
+    this.selectedMediaIds.clear();
+    this.selectedFolderIds.clear();
+    this.mediaFilter = 'all';
+    this.lobbyCategoryFilter = 'all';
+
+    // Se esta pasta do Drive JÁ corresponde a um projeto ou pasta com link existente, abre imediatamente preservando 100% dos recursos e links!
+    if (!forceRefresh && cleanFolderId !== 'root' && cleanFolderId !== 'shared_drives') {
+      const linked = this.findLinkedClientInfo(cleanFolderId);
+      if (linked && linked.project && !linked.project.isFile && !linked.project.isIsolatedFile) {
+        this.cloudBrowseState = {
+          accountId: effectiveAccountId,
+          provider: (acc && acc.provider) || 'google',
+          section,
+          folderId: cleanFolderId,
+          folderName: folderName || (linked.folder ? linked.folder.name : linked.project.name),
+          ancestors: ancestors || [],
+          isStreaming: false,
+          streamError: null,
+          abortController: null
+        };
+        this.selectedProject = linked.project;
+        this.currentFolderId = linked.type === 'folder' && linked.folder ? linked.folder.id : null;
+        this.currentView = 'author';
+        if (pushHistory) {
+          const url = `/author?project=${encodeURIComponent(linked.project.id)}${this.currentFolderId ? `&folder=${encodeURIComponent(this.currentFolderId)}` : ''}`;
+          window.history.pushState({}, '', url);
+        }
+        this.render();
+        return;
+      }
+    }
+
+    const abortController = new AbortController();
+    const rootLabel = section === 'shared'
+      ? 'Compartilhados comigo'
+      : (section === 'shared_drives' ? 'Drives Compartilhados' : (acc?.email || acc?.name || 'Google Drive'));
+
+    const liveProj = {
+      id: `live-${effectiveAccountId}-${section}-${cleanFolderId}`,
+      _isLiveCloud: true,
+      _hasClientLink: false,
+      accountId: effectiveAccountId,
+      cloudProvider: (acc && acc.provider) || 'google',
+      driveFolderId: cleanFolderId,
+      name: folderName || rootLabel,
+      folders: [],
+      videos: [],
+      photoMosaic: false,
+      allowComments: true,
+      allowShare: true
+    };
+
+    this.cloudBrowseState = {
+      accountId: effectiveAccountId,
+      provider: (acc && acc.provider) || 'google',
+      section,
+      folderId: cleanFolderId,
+      folderName: liveProj.name,
+      ancestors: Array.isArray(ancestors) ? [...ancestors] : [],
+      isStreaming: true,
+      streamError: null,
+      abortController
+    };
+
+    this.selectedProject = liveProj;
+    this.currentFolderId = null;
+    this.currentView = 'author';
+
+    if (pushHistory) {
+      window.history.pushState({}, '', '/author');
+    }
+
+    // Garante o nó expandido na barra lateral
+    const nodeKey = `${effectiveAccountId}::${section}::${cleanFolderId}`;
+    this.sidebarExpandedTreeNodes.add(`${effectiveAccountId}::my_drive::root`);
+
+    this.render();
+
+    const treeCacheEntry = { folders: [], loading: true, loaded: false, error: null };
+    this.sidebarTreeCache.set(nodeKey, treeCacheEntry);
+
+    try {
+      let renderScheduled = false;
+      const scheduleDynamicUpdate = () => {
+        if (renderScheduled) return;
+        renderScheduled = true;
+        requestAnimationFrame(() => {
+          renderScheduled = false;
+          if (!this.selectedProject || this.selectedProject.id !== liveProj.id) return;
+          const mainEl = document.getElementById('mainContentArea');
+          if (mainEl && this.currentView === 'author') {
+            this.updateGalleryDynamicArea(mainEl);
+            const breadMount = mainEl.querySelector('#galleryBreadcrumbMount');
+            const gData = this.getGalleryData();
+            if (breadMount && gData) {
+              breadMount.innerHTML = this.renderGalleryBreadcrumbHtml(gData);
+              this.bindLiveBreadcrumbLinks(mainEl);
+            }
+          }
+          this.renderSidebar();
+        });
+      };
+
+      await window.API.streamAccountFolder(
+        effectiveAccountId,
+        cleanFolderId,
+        section,
+        (ev) => {
+          if (abortController.signal.aborted) return;
+          if (!this.selectedProject || this.selectedProject.id !== liveProj.id) return;
+
+          if (ev.type === 'meta') {
+            if (ev.folderMeta && ev.folderMeta.name && cleanFolderId !== 'root') {
+              liveProj.name = ev.folderMeta.name;
+              if (this.cloudBrowseState) this.cloudBrowseState.folderName = ev.folderMeta.name;
+            }
+            if (Array.isArray(ev.ancestors)) {
+              if (this.cloudBrowseState) this.cloudBrowseState.ancestors = ev.ancestors;
+            }
+            scheduleDynamicUpdate();
+          } else if (ev.type === 'chunk') {
+            if (Array.isArray(ev.folders) && ev.folders.length > 0) {
+              const seenF = new Set(liveProj.folders.map(f => f.id));
+              ev.folders.forEach(f => {
+                if (!seenF.has(f.id)) {
+                  seenF.add(f.id);
+                  liveProj.folders.push(f);
+                  treeCacheEntry.folders.push(f);
+                }
+              });
+            }
+            if (Array.isArray(ev.items) && ev.items.length > 0) {
+              const seenI = new Set(liveProj.videos.map(v => v.id));
+              ev.items.forEach(it => {
+                if (!seenI.has(it.id)) {
+                  seenI.add(it.id);
+                  liveProj.videos.push(it);
+                }
+              });
+            }
+            scheduleDynamicUpdate();
+          } else if (ev.type === 'error') {
+            if (this.cloudBrowseState) this.cloudBrowseState.streamError = ev.error;
+            treeCacheEntry.error = ev.error;
+            window.showToast(ev.error || 'Erro ao carregar pastas da conta', 'error');
+          }
+        },
+        abortController.signal
+      );
+
+      if (!abortController.signal.aborted) {
+        treeCacheEntry.loading = false;
+        treeCacheEntry.loaded = true;
+        if (this.cloudBrowseState && this.selectedProject && this.selectedProject.id === liveProj.id) {
+          this.cloudBrowseState.isStreaming = false;
+          const mainEl = document.getElementById('mainContentArea');
+          if (mainEl && this.currentView === 'author') {
+            this.updateGalleryDynamicArea(mainEl);
+            const streamBar = mainEl.querySelector('#liveCloudStreamingBar');
+            if (streamBar) streamBar.remove();
+          }
+          this.renderSidebar();
+        }
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      treeCacheEntry.loading = false;
+      treeCacheEntry.loaded = true;
+      treeCacheEntry.error = err.message;
+      if (this.cloudBrowseState) {
+        this.cloudBrowseState.isStreaming = false;
+        this.cloudBrowseState.streamError = err.message;
+      }
+      window.showToast(err.message || 'Erro ao carregar diretórios da conta', 'error');
+      const mainEl = document.getElementById('mainContentArea');
+      if (mainEl && this.currentView === 'author' && this.selectedProject && this.selectedProject.id === liveProj.id) {
+        this.updateGalleryDynamicArea(mainEl);
+      }
+      this.renderSidebar();
+    }
+  }
+
+  openCloudFileDirect(catItem) {
+    if (!catItem) return;
+    const linked = catItem.driveId ? this.findLinkedClientInfo(catItem.driveId) : null;
+    if (linked && linked.project && linked.video) {
+      this.selectedProject = linked.project;
+      this.selectedVideo = linked.video;
+      this.currentFolderId = linked.video.driveFolderId || linked.video.folderId || null;
+      this.isClientMode = false;
+      this.currentView = 'client_player';
+      window.history.pushState({}, '', `/author?project=${encodeURIComponent(linked.project.id)}&video=${encodeURIComponent(linked.video.id)}`);
+      this.render();
+      return;
+    }
+
+    const accountId = catItem.accountId || 'primary-google';
+    const driveId = catItem.driveId;
+    const qsAccount = accountId !== 'primary-google' ? `&accountId=${encodeURIComponent(accountId)}` : '';
+    const fileType = catItem.fileType || 'file';
+    const virtualFile = {
+      id: `live-file-${driveId}`,
+      type: fileType,
+      title: String(catItem.name || 'Arquivo').replace(/\.[^.]+$/, '') || catItem.name || 'Arquivo',
+      fileName: catItem.name || 'arquivo',
+      driveFileId: driveId,
+      accountId,
+      mimeType: catItem.mimeType || '',
+      url: `/api/stream?drive=${encodeURIComponent(driveId)}${qsAccount}`,
+      previewUrl: `/api/stream/preview?drive=${encodeURIComponent(driveId)}&size=2000${qsAccount}`,
+      thumbnailUrl: `/api/stream/preview?drive=${encodeURIComponent(driveId)}&size=600${qsAccount}`
+    };
+
+    const virtualProj = {
+      id: `live-file-proj-${driveId}`,
+      _isLiveCloud: true,
+      _hasClientLink: false,
+      accountId,
+      cloudProvider: catItem.provider || 'google',
+      driveFolderId: driveId,
+      name: catItem.name || 'Arquivo',
+      isFile: true,
+      isIsolatedFile: true,
+      folders: [],
+      videos: [virtualFile],
+      allowComments: true,
+      allowShare: true
+    };
+
+    this.selectedProject = virtualProj;
+    this.selectedVideo = virtualFile;
+    this.currentFolderId = null;
+    this.isClientMode = false;
+    this.currentView = 'client_player';
+    this.render();
+  }
+
+  async copyTextToClipboardSafe(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {}
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (_) {}
+    document.body.removeChild(ta);
+    return true;
+  }
+
+  async handleCreateOrCopyClientLink({ accountId = 'primary-google', driveId, itemType = 'folder', name = '', triggerBtn = null, silentCopy = false } = {}) {
+    if (!driveId) return null;
+
+    // 1. Se já existe link para este item, apenas copia imediatamente!
+    const existing = this.findLinkedClientInfo(driveId);
+    if (existing && existing.url) {
+      if (!silentCopy) {
+        await this.copyTextToClipboardSafe(existing.url);
+        window.showToast(`Link copiado: .../${existing.code}`);
+      }
+      return existing;
+    }
+
+    // 2. Cria a página do cliente sob demanda no servidor, copia o link e transforma em "Copiar Link"
+    const origHtml = triggerBtn ? triggerBtn.innerHTML : null;
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.classList.add('is-creating-link');
+      triggerBtn.innerHTML = `<span class="btn-link-spinner"></span><span>Criando link...</span>`;
+    }
+
+    try {
+      const res = await window.API.createClientLink({
+        accountId: accountId || 'primary-google',
+        driveId,
+        itemType,
+        name
+      });
+
+      if (res && res.project) {
+        this.data.projects = this.data.projects || [];
+        const idx = this.data.projects.findIndex(p => p.id === res.project.id);
+        if (idx >= 0) this.data.projects[idx] = res.project;
+        else this.data.projects.unshift(res.project);
+      }
+
+      const code = res.code || (res.project && (res.project.customUrl || res.project.shortCode || res.project.slug));
+      const clientUrl = `${window.location.origin}/${code}`;
+
+      if (!silentCopy && code) {
+        await this.copyTextToClipboardSafe(clientUrl);
+        window.showToast(`Link criado e copiado: .../${code}`);
+      }
+
+      // Se estamos visualizando justamente esta pasta ou arquivo ao vivo, promove imediatamente para o projeto real (mantendo navegação!)
+      if (res && res.project && this.selectedProject && this.selectedProject._isLiveCloud) {
+        if (itemType === 'folder' && this.selectedProject.driveFolderId === driveId) {
+          this.selectedProject = res.project;
+          this.currentFolderId = null;
+          this.render();
+        } else if (itemType === 'file' && this.selectedVideo && this.selectedVideo.driveFileId === driveId) {
+          const newVid = (res.project.videos && res.project.videos[0]) || this.selectedVideo;
+          if (newVid && res.shortCode && !newVid.shortCode) newVid.shortCode = res.shortCode;
+          this.selectedProject = res.project;
+          this.selectedVideo = newVid;
+          this.render();
+        } else {
+          // Atualiza o badge/botão na subpasta atual
+          const mainEl = document.getElementById('mainContentArea');
+          if (mainEl && this.currentView === 'author') {
+            this.updateGalleryDynamicArea(mainEl);
+          } else if (mainEl && this.currentView === 'author_lobby' && this.lobbyCategoryFilter && this.lobbyCategoryFilter !== 'all') {
+            this.renderCategoryFavoritesView(mainEl, this.lobbyCategoryFilter);
+          }
+          this.renderSidebar();
+        }
+      } else {
+        const mainEl = document.getElementById('mainContentArea');
+        if (mainEl && this.currentView === 'author_lobby' && this.lobbyCategoryFilter && this.lobbyCategoryFilter !== 'all') {
+          this.renderCategoryFavoritesView(mainEl, this.lobbyCategoryFilter);
+        }
+        this.renderSidebar();
+      }
+
+      return { hasLink: true, project: res.project, code, url: clientUrl };
+    } catch (err) {
+      window.showToast(err.message || 'Erro ao criar link', 'error');
+      if (triggerBtn && origHtml !== null) {
+        triggerBtn.disabled = false;
+        triggerBtn.classList.remove('is-creating-link');
+        triggerBtn.innerHTML = origHtml;
+      }
+      return null;
+    }
+  }
+
+  async addCloudItemToCategory(categoryNameOrId, payload) {
+    if (!categoryNameOrId || !payload) return;
+    const cat = this.getCategories().find(c => c.id === categoryNameOrId || c.name === categoryNameOrId);
+    if (!cat) return;
+
+    try {
+      const res = await window.API.addCategoryItem(cat.id, payload);
+      if (res && res.categories) {
+        this.data.categories = res.categories;
+      }
+      await this.fetchData();
+      this.setSidebarCategoryCollapsed(cat.name, false);
+      window.showToast(`"${payload.name || 'Item'}" adicionado à categoria "${cat.name}" ✓`);
+      this.renderSidebar();
+      if (this.currentView === 'author_lobby' && this.lobbyCategoryFilter === cat.name) {
+        const mainEl = document.getElementById('mainContentArea');
+        if (mainEl) this.renderCategoryFavoritesView(mainEl, cat.name);
+      }
+    } catch (err) {
+      window.showToast(err.message || 'Erro ao adicionar à categoria', 'error');
+    }
+  }
+
+  async removeItemFromCategory(categoryId, itemKey, itemName = 'Item') {
+    if (!categoryId || !itemKey) return;
+    try {
+      const res = await window.API.removeCategoryItem(categoryId, itemKey);
+      if (res && res.categories) {
+        this.data.categories = res.categories;
+      }
+      await this.fetchData();
+      window.showToast(`"${itemName}" removido da categoria`);
+      this.renderSidebar();
+      if (this.currentView === 'author_lobby' && this.lobbyCategoryFilter && this.lobbyCategoryFilter !== 'all') {
+        const mainEl = document.getElementById('mainContentArea');
+        if (mainEl) this.renderCategoryFavoritesView(mainEl, this.lobbyCategoryFilter);
+      }
+    } catch (err) {
+      window.showToast(err.message || 'Erro ao remover da categoria', 'error');
+    }
+  }
+
+  bindLiveBreadcrumbLinks(container) {
+    if (!container) return;
+    container.querySelectorAll('.live-cloud-crumb-link').forEach(link => {
+      link.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const accId = link.getAttribute('data-account-id') || 'primary-google';
+        const fId = link.getAttribute('data-folder-id') || 'root';
+        const sec = link.getAttribute('data-section') || 'my_drive';
+        const fName = link.getAttribute('data-folder-name') || '';
+        this.openCloudFolder(accId, fId, { section: sec, folderName: fName });
+      });
+    });
+  }
+
+  renderCategoryFavoritesView(container, categoryName) {
+    if (this.playerInstance) {
+      this.playerInstance.destroy();
+      this.playerInstance = null;
+    }
+    this.cleanupPhotoFullscreen();
+    this.cleanupMosaicListeners();
+    container.classList.remove('is-mosaic-editorial-container', 'is-mosaic-editorial-detail');
+
+    const cat = this.getCategories().find(c => c.name === categoryName || c.id === categoryName);
+    if (!cat) {
+      this.openCloudFolder('primary-google', 'root', { section: 'my_drive', pushHistory: false });
+      return;
+    }
+
+    const items = this.getCategoryDisplayItems(cat);
+    const searchQ = (this.lobbySearchQuery || '').trim().toLowerCase();
+    const filtered = searchQ
+      ? items.filter(it => String(it.name || '').toLowerCase().includes(searchQ))
+      : items;
+    const catColor = cat.color || this.getDefaultColor() || '#FF5400';
+
+    container.innerHTML = `
+      <div class="lobby-wrapper">
+        <div class="lobby-header">
+          <div class="lobby-header-left">
+            <div class="lobby-title-row" style="display:flex; align-items:center; gap:10px;">
+              <span style="color: ${catColor}; display:inline-flex;">${cat.svg}</span>
+              <h1 class="lobby-title">${this.escapeHtml(cat.name)}</h1>
+              <span style="font-size:12px; color:var(--text-muted); font-weight:500;">(${items.length})</span>
+            </div>
+          </div>
+          <div class="lobby-header-right">
+            <div class="gallery-header-search-box" style="max-width: 260px;">
+              <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input type="text" id="inputCategorySearch" placeholder="Filtrar nesta categoria..." value="${this.escapeHtml(this.lobbySearchQuery || '')}" autocomplete="off" />
+            </div>
+          </div>
+        </div>
+
+        ${filtered.length === 0 ? `
+          <div class="gallery-empty-state" style="margin-top: 24px;">
+            <div class="gallery-empty-icon">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M21.41 11.58l-9-9C12.05 2.22 11.55 2 11 2H4c-1.1 0-2 .9-2 2v7c0 .55.22 1.05.59 1.42l9 9c.36.36.86.58 1.41.58.55 0 1.05-.22 1.41-.59l7-7c.37-.36.59-.86.59-1.41 0-.55-.23-1.06-.59-1.42zM5.5 7C4.67 7 4 6.33 4 5.5S4.67 4 5.5 4 7 4.67 7 5.5 6.33 7 5.5 7z"/></svg>
+            </div>
+            <h3>${searchQ ? 'Nenhum item encontrado' : 'Categoria vazia'}</h3>
+            <p>${searchQ ? 'Nenhum item corresponde à busca.' : 'Arraste pastas ou arquivos das suas contas para esta categoria na barra lateral.'}</p>
+          </div>
+        ` : `
+          <div class="folders-grid" style="margin-top: 16px;">
+            ${filtered.map(it => {
+              const isFile = it.itemType === 'file';
+              const hasLink = Boolean(it.linkedInfo && it.linkedInfo.hasLink);
+              const linkCode = hasLink ? it.linkedInfo.code : '';
+              const linkUrl = hasLink ? it.linkedInfo.url : '';
+              const acc = this.getAccountById(it.accountId);
+              const accLabel = (acc && (acc.email || acc.name)) || 'Google Drive';
+
+              let iconHtml = `<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>`;
+              if (isFile) {
+                if (it.fileType === 'video') iconHtml = `<svg width="24" height="24" viewBox="0 0 24 24" fill="#ef4444"><path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/></svg>`;
+                else if (it.fileType === 'image') iconHtml = `<svg width="24" height="24" viewBox="0 0 24 24" fill="#10b981"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>`;
+                else if (it.fileType === 'audio') iconHtml = `<svg width="24" height="24" viewBox="0 0 24 24" fill="#a855f7"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>`;
+                else iconHtml = `<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6z"/></svg>`;
+              }
+
+              return `
+                <div class="folder-card category-bookmark-card"
+                     draggable="true"
+                     data-id="${this.escapeHtml(it.projectId || it.id)}"
+                     data-cat-item-key="${this.escapeHtml(it.itemKey)}"
+                     data-parent-cat-id="${this.escapeHtml(cat.id)}"
+                     data-drive-id="${this.escapeHtml(it.driveId)}"
+                     data-account-id="${this.escapeHtml(it.accountId)}"
+                     data-item-type="${this.escapeHtml(it.itemType)}"
+                     data-item-name="${this.escapeHtml(it.name)}">
+                  <div class="folder-card-body" style="padding: 18px;">
+                    <div style="display:flex; align-items:flex-start; gap: 12px; margin-bottom: 12px;">
+                      <div style="color: ${isFile ? 'var(--text-secondary)' : catColor}; flex-shrink:0; margin-top:2px;">${iconHtml}</div>
+                      <div style="min-width:0; flex:1;">
+                        <div class="folder-name" style="font-size: 14px; font-weight: 600; margin-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${this.escapeHtml(it.name)}">${this.escapeHtml(it.name)}</div>
+                        <div style="font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${this.escapeHtml(accLabel)}${hasLink ? ` • /${this.escapeHtml(linkCode)}` : ''}</div>
+                      </div>
+                    </div>
+
+                    <div class="folder-footer">
+                      <div class="folder-footer-actions" style="display:flex; align-items:center; gap:6px;">
+                        ${hasLink ? `
+                          <button type="button" class="btn-folder-copy has-client-link" data-drive-id="${this.escapeHtml(it.driveId)}" data-url="${this.escapeHtml(linkUrl)}" data-code="${this.escapeHtml(linkCode)}" title="Copiar link de entrega: .../${this.escapeHtml(linkCode)}">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+                            <span style="font-size:11px; margin-left:4px;">Copiar Link</span>
+                          </button>
+                        ` : `
+                          <button type="button" class="btn-folder-copy btn-create-link-inline" data-create-link="1" data-account-id="${this.escapeHtml(it.accountId)}" data-drive-id="${this.escapeHtml(it.driveId)}" data-item-type="${this.escapeHtml(it.itemType)}" data-item-name="${this.escapeHtml(it.name)}" title="Criar página do cliente e copiar link">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+                            <span style="font-size:11px; margin-left:4px;">Criar Link</span>
+                          </button>
+                        `}
+                        ${it.project ? `
+                          <button type="button" class="btn-folder-edit" data-id="${this.escapeHtml(it.project.id)}" title="Editar / Customizar">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+                          </button>
+                        ` : ''}
+                        <button type="button" class="btn-folder-edit btn-remove-cat-item" data-cat-id="${this.escapeHtml(cat.id)}" data-item-key="${this.escapeHtml(it.itemKey)}" data-item-name="${this.escapeHtml(it.name)}" title="Remover desta categoria">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                        </button>
+                      </div>
+                      <div class="folder-open-action" title="Abrir">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/></svg>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    `;
+
+    const catSearch = document.getElementById('inputCategorySearch');
+    if (catSearch) {
+      catSearch.addEventListener('input', (e) => {
+        this.lobbySearchQuery = e.target.value;
+        const pos = catSearch.selectionStart;
+        this.renderCategoryFavoritesView(container, categoryName);
+        const nextInput = document.getElementById('inputCategorySearch');
+        if (nextInput) {
+          try { nextInput.focus({ preventScroll: true }); nextInput.setSelectionRange(pos, pos); } catch (_) {}
+        }
+      });
+    }
+
+    container.querySelectorAll('.category-bookmark-card').forEach(card => {
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-folder-copy') || e.target.closest('.btn-folder-edit')) return;
+        const projId = card.getAttribute('data-id');
+        const driveId = card.getAttribute('data-drive-id');
+        const accountId = card.getAttribute('data-account-id') || 'primary-google';
+        const itemType = card.getAttribute('data-item-type') || 'folder';
+        const itemName = card.getAttribute('data-item-name') || '';
+
+        const existingProj = (this.data.projects || []).find(p => p.id === projId);
+        if (existingProj) {
+          this.openProject(existingProj);
+          return;
+        }
+        if (itemType === 'file') {
+          const itemObj = items.find(x => x.driveId === driveId);
+          this.openCloudFileDirect(itemObj || { accountId, driveId, name: itemName, fileType: 'file' });
+        } else if (driveId) {
+          this.openCloudFolder(accountId, driveId, { folderName: itemName });
+        }
+      });
+    });
+
+    container.querySelectorAll('.btn-folder-copy').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (btn.getAttribute('data-create-link') === '1') {
+          await this.handleCreateOrCopyClientLink({
+            accountId: btn.getAttribute('data-account-id') || 'primary-google',
+            driveId: btn.getAttribute('data-drive-id'),
+            itemType: btn.getAttribute('data-item-type') || 'folder',
+            name: btn.getAttribute('data-item-name') || '',
+            triggerBtn: btn
+          });
+        } else {
+          const url = btn.getAttribute('data-url');
+          const code = btn.getAttribute('data-code') || '';
+          if (url) {
+            await this.copyTextToClipboardSafe(url);
+            window.showToast(`Link copiado: .../${code}`);
+          }
+        }
+      });
+    });
+
+    container.querySelectorAll('.btn-folder-edit:not(.btn-remove-cat-item)').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pid = btn.getAttribute('data-id');
+        const proj = (this.data.projects || []).find(p => p.id === pid);
+        if (proj) this.openEditProjectModal(proj);
+      });
+    });
+
+    container.querySelectorAll('.btn-remove-cat-item').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await this.removeItemFromCategory(
+          btn.getAttribute('data-cat-id'),
+          btn.getAttribute('data-item-key'),
+          btn.getAttribute('data-item-name')
+        );
+      });
+    });
+
+    this.attachDragAndDropHandlers();
+  }
+
   renderSidebar() {
     const treeContainer = document.getElementById('directoryTree');
     if (!treeContainer || !this.data) return;
 
-    const currentYear = new Date().getFullYear().toString();
     const allProjects = this.data.projects || [];
-    const activeProjects = allProjects.filter(p => !p.archived);
     const archivedProjects = allProjects.filter(p => p.archived);
+    const accounts = this.getAllConnectedAccounts();
+    const categories = this.getCategories();
 
-    const isAllActive = !this.selectedProject && (!this.lobbyCategoryFilter || this.lobbyCategoryFilter === 'all');
+    const activeAccountId = this.cloudBrowseState?.accountId || (this.selectedProject && this.selectedProject.accountId) || null;
+    const activeDriveFolderId = this.selectedProject
+      ? (this.currentFolderId || this.selectedProject.driveFolderId || null)
+      : null;
+    const activeSection = this.cloudBrowseState?.section || 'my_drive';
+
+    const renderCloudFolderBranch = (accountId, parentFolderId, section, depth = 0) => {
+      const nodeKey = `${accountId}::${section}::${parentFolderId}`;
+      const cache = this.sidebarTreeCache.get(nodeKey);
+      if (!cache) {
+        // Inicia carregamento em streaming sob demanda para nós expandidos
+        setTimeout(() => this.loadSidebarTreeNode(accountId, parentFolderId, section), 0);
+        return `<div class="cloud-tree-status" style="padding-left: ${16 + depth * 12}px;">Carregando...</div>`;
+      }
+      if (cache.loading && cache.folders.length === 0) {
+        return `<div class="cloud-tree-status" style="padding-left: ${16 + depth * 12}px;">Carregando...</div>`;
+      }
+      if (cache.error && cache.folders.length === 0) {
+        return `<div class="cloud-tree-status is-error" style="padding-left: ${16 + depth * 12}px;" title="${this.escapeHtml(cache.error)}">Erro ao carregar</div>`;
+      }
+      if (cache.folders.length === 0) {
+        return `<div class="cloud-tree-status" style="padding-left: ${16 + depth * 12}px;">Sem subpastas</div>`;
+      }
+
+      return cache.folders.map(f => {
+        const fKey = `${accountId}::my_drive::${f.id}`;
+        const isExpanded = this.sidebarExpandedTreeNodes.has(fKey);
+        const isActive = activeDriveFolderId === f.id && (!this.lobbyCategoryFilter || this.lobbyCategoryFilter === 'all');
+        const linked = this.findLinkedClientInfo(f.id);
+        const padLeft = 14 + depth * 12;
+        return `
+          <div class="cloud-tree-node ${isExpanded ? 'is-expanded' : ''}">
+            <div class="cloud-tree-folder ${isActive ? 'active' : ''}"
+                 style="padding-left: ${padLeft}px;"
+                 draggable="true"
+                 data-account-id="${this.escapeHtml(accountId)}"
+                 data-folder-id="${this.escapeHtml(f.id)}"
+                 data-folder-name="${this.escapeHtml(f.name)}"
+                 data-section="my_drive"
+                 title="${this.escapeHtml(f.name)}${linked ? ` (Link ativo: /${linked.code})` : ''} — Arraste para uma Categoria">
+              <button type="button" class="cloud-tree-arrow" data-node-key="${this.escapeHtml(fKey)}" data-account-id="${this.escapeHtml(accountId)}" data-folder-id="${this.escapeHtml(f.id)}" data-section="my_drive" aria-label="Expandir pasta">
+                <span class="tree-caret">${isExpanded ? '▼' : '▶'}</span>
+              </button>
+              <svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="${linked ? 'color: var(--brand-orange); fill: var(--brand-orange);' : ''}"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
+              <span class="proj-label">${this.escapeHtml(f.name)}</span>
+              ${linked ? `<span class="cloud-linked-dot" title="Página de cliente ativa: /${this.escapeHtml(linked.code)}"></span>` : ''}
+            </div>
+            ${isExpanded ? `<div class="cloud-tree-children">${renderCloudFolderBranch(accountId, f.id, 'my_drive', depth + 1)}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+    };
+
+    // 1. Seção CONTAS (espelhamento direto em streaming estilo AirExplorer)
     let html = `
-      <div class="sidebar-lobby-item ${isAllActive ? 'active' : ''}" id="btnSidebarLobby" title="Ver todos os diretórios">
-        <div class="sidebar-lobby-left">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
-          <span>Todos os Diretórios</span>
-        </div>
+      <div class="sidebar-section-label">
+        <span>Contas</span>
+      </div>
+      <div class="sidebar-accounts-tree">
+        ${accounts.map(acc => {
+          const pInfo = this.getProviderDisplayInfo ? this.getProviderDisplayInfo(acc.provider) : { iconSvg: '', color: '#4285F4' };
+          const rootKey = `${acc.id}::my_drive::root`;
+          const sharedKey = `${acc.id}::shared::root`;
+          const isRootExpanded = this.sidebarExpandedTreeNodes.has(rootKey);
+          const isSharedExpanded = this.sidebarExpandedTreeNodes.has(sharedKey);
+          const isRootActive = this.selectedProject && this.selectedProject._isLiveCloud && activeAccountId === acc.id && activeDriveFolderId === 'root' && activeSection === 'my_drive';
+          const isSharedActive = this.selectedProject && this.selectedProject._isLiveCloud && activeAccountId === acc.id && activeDriveFolderId === 'root' && activeSection === 'shared';
+          const displayLabel = acc.email || acc.name || 'Google Drive';
+
+          return `
+            <div class="cloud-account-group ${isRootExpanded ? 'is-expanded' : ''}" data-account-id="${this.escapeHtml(acc.id)}">
+              <div class="cloud-account-header ${isRootActive ? 'active' : ''}" data-account-id="${this.escapeHtml(acc.id)}" title="${this.escapeHtml(displayLabel)}">
+                <button type="button" class="cloud-tree-arrow" data-node-key="${this.escapeHtml(rootKey)}" data-account-id="${this.escapeHtml(acc.id)}" data-folder-id="root" data-section="my_drive" aria-label="Expandir conta">
+                  <span class="tree-caret">${isRootExpanded ? '▼' : '▶'}</span>
+                </button>
+                <span class="cloud-account-provider-icon">${pInfo.iconSvg || ''}</span>
+                <span class="cloud-account-label">${this.escapeHtml(displayLabel)}</span>
+              </div>
+              ${isRootExpanded ? `
+                <div class="cloud-tree-children">
+                  ${renderCloudFolderBranch(acc.id, 'root', 'my_drive', 0)}
+                  ${acc.provider === 'google' ? `
+                    <div class="cloud-tree-node ${isSharedExpanded ? 'is-expanded' : ''}">
+                      <div class="cloud-tree-folder cloud-shared-root ${isSharedActive ? 'active' : ''}"
+                           style="padding-left: 14px;"
+                           data-account-id="${this.escapeHtml(acc.id)}"
+                           data-folder-id="root"
+                           data-folder-name="Compartilhados comigo"
+                           data-section="shared"
+                           title="Pastas compartilhadas com você">
+                        <button type="button" class="cloud-tree-arrow" data-node-key="${this.escapeHtml(sharedKey)}" data-account-id="${this.escapeHtml(acc.id)}" data-folder-id="root" data-section="shared" aria-label="Expandir compartilhados">
+                          <span class="tree-caret">${isSharedExpanded ? '▼' : '▶'}</span>
+                        </button>
+                        <svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
+                        <span class="proj-label">Compartilhados comigo</span>
+                      </div>
+                      ${isSharedExpanded ? `<div class="cloud-tree-children">${renderCloudFolderBranch(acc.id, 'root', 'shared', 1)}</div>` : ''}
+                    </div>
+                  ` : ''}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('')}
       </div>
     `;
 
-    const categories = this.getCategories();
-    const defaultCatName = categories[0].name;
+    // 2. Seção CATEGORIAS (comporta-se como favoritos/atalhos onde arrastar pastas ou arquivos + preserva todos os links/projetos existentes!)
+    html += `
+      <div class="sidebar-section-label" style="margin-top: 14px;">
+        <span>Categorias</span>
+      </div>
+    `;
 
     html += categories.map(cat => {
-      const projsInCat = activeProjects.filter(p => (p.category || defaultCatName) === cat.name);
-      const isCatActive = !this.selectedProject && this.lobbyCategoryFilter === cat.name;
-
+      const catItems = this.getCategoryDisplayItems(cat);
+      const isCatActive = this.currentView === 'author_lobby' && this.lobbyCategoryFilter === cat.name;
       const isCategoryCollapsed = this.isSidebarCategoryCollapsed(cat.name, categories);
       const catColor = cat.color || this.getDefaultColor() || '#FF5400';
 
-      const catDivs = this.getDivisionsForCategory(cat.name);
-      const topDivs = catDivs.filter(d => !d.parentId || !catDivs.some(p => p.id === d.parentId));
-      topDivs.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' }));
-
-      const renderDivisionTree = (div) => {
-        const isDivCollapsed = this.isSidebarDivisionCollapsed(cat.name, div.id);
-        const childDivs = catDivs.filter(d => d.parentId === div.id);
-        childDivs.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' }));
-
-        const projsInDiv = projsInCat.filter(p => {
-          if (p.divisionId) return p.divisionId === div.id;
-          return (p.division || p.year || currentYear).toLowerCase() === div.name.toLowerCase();
-        }).sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { numeric: true, sensitivity: 'base' }));
-
-        const unresolvedInDiv = this.getUnresolvedCommentsCountForDivision(div.id, cat.name);
-
-        return `
-          <div class="division-group ${isDivCollapsed ? 'collapsed' : ''}" data-division-id="${div.id}" data-category="${cat.name}">
-            <div class="division-header" data-division-id="${div.id}" data-category="${cat.name}" draggable="true" title="${this.escapeHtml(div.name)} (Clique direito para opções, arraste para mover)">
-              <div class="division-header-left">
-                <span class="division-arrow">▼</span>
-                <svg class="div-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="${div.color ? `color: ${div.color}; fill: ${div.color};` : ''}"><path d="M19 4h-4V2H9v2H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V8h14v12z"/></svg>
-                <span class="division-title" style="${div.color ? `color: ${div.color};` : ''}">${this.escapeHtml(div.name)}</span>
-              </div>
-              <div class="division-header-actions">
-                ${unresolvedInDiv > 0 ? `
-                  <span class="dir-unresolved-badge" style="margin-right: 4px;" title="${unresolvedInDiv} comentário${unresolvedInDiv > 1 ? 's' : ''} a resolver">${unresolvedInDiv}</span>
-                ` : ''}
-                <button type="button" class="btn-division-opt" data-division-id="${div.id}" title="Opções da divisão">⋮</button>
-              </div>
-            </div>
-            <div class="division-projects">
-              ${projsInDiv.length === 0 && childDivs.length === 0 ? `
-                <div class="empty-year-hint" style="font-size: 11px; color: var(--text-muted); padding: 4px 6px;">Sem diretórios nesta divisão</div>
-              ` : projsInDiv.map(p => {
-                const unresolvedInDir = this.getUnresolvedCommentsCountForProject(p.id);
-                const isLoose = Boolean(p.isFile || p.isIsolatedFile);
-                const fileObj = (p.videos && p.videos[0]) || null;
-                const fileType = p.fileType || (fileObj && (fileObj.itemType || fileObj.type)) || 'file';
-                const ext = ((fileObj && (fileObj.fileName || fileObj.title)) || p.name || '').split('.').pop() || '';
-
-                let iconHtml = '';
-                if (isLoose) {
-                  if (fileType === 'audio') {
-                    iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>`;
-                  } else if (fileType === 'image') {
-                    iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="#10b981"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>`;
-                  } else if (fileType === 'pdf') {
-                    iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="#3b82f6"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>`;
-                  } else if (fileType === 'video') {
-                    iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="#ef4444"><path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/></svg>`;
-                  } else {
-                    iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M6 2c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6H6zm7 7V3.5L18.5 9H13z"/></svg>`;
-                  }
-                  if (p.color || (fileObj && fileObj.color)) {
-                    const c = p.color || fileObj.color;
-                    iconHtml = iconHtml.replace('fill="', `style="color: ${c}; fill: ${c};" fill="`);
-                  }
-                } else {
-                  iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="${p.color ? `color: ${p.color}; fill: ${p.color};` : ''}"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>`;
-                }
-
-                return `
-                  <div class="project-item ${isLoose ? 'is-loose-file' : ''} ${this.selectedProject && this.selectedProject.id === p.id ? 'active' : ''}" 
-                       data-id="${p.id}" 
-                       draggable="true" 
-                       title="${isLoose ? 'Arquivo: ' : 'Diretório: '}${this.escapeHtml(p.name)} (Arraste para mover de divisão ou categoria)">
-                    <div class="project-item-left">
-                      ${unresolvedInDir > 0 ? `
-                        <span class="dir-unresolved-badge" title="${unresolvedInDir} comentário${unresolvedInDir > 1 ? 's' : ''} a resolver">${unresolvedInDir}</span>
-                      ` : ''}
-                      ${iconHtml}
-                      <span class="proj-label">${this.escapeHtml(p.name)}</span>
-                    </div>
-                    ${isLoose && ext ? `<span class="sidebar-ext-tag">${this.escapeHtml(ext.toUpperCase().slice(0, 4))}</span>` : ''}
-                  </div>
-                `;
-              }).join('')}
-            </div>
-            ${childDivs.length > 0 ? `
-              <div class="division-subdivisions">
-                ${childDivs.map(renderDivisionTree).join('')}
-              </div>
-            ` : ''}
-          </div>
-        `;
-      };
-
       return `
-        <div class="category-group ${isCategoryCollapsed ? 'collapsed' : ''}" data-category="${cat.name}">
-          <div class="category-header ${isCatActive ? 'active' : ''}" data-category="${cat.name}" style="${catColor ? `--cat-color: ${catColor};` : ''}" title="${cat.name} (Clique direito para alterar a cor)">
+        <div class="category-group ${isCategoryCollapsed ? 'collapsed' : ''}" data-category="${this.escapeHtml(cat.name)}" data-cat-id="${this.escapeHtml(cat.id)}">
+          <div class="category-header ${isCatActive ? 'active' : ''}" data-category="${this.escapeHtml(cat.name)}" data-cat-name="${this.escapeHtml(cat.name)}" data-cat-id="${this.escapeHtml(cat.id)}" style="${catColor ? `--cat-color: ${catColor};` : ''}" title="${this.escapeHtml(cat.name)} (Arraste pastas ou arquivos para cá • Clique direito para opções)">
             <div class="category-header-left">
               <span class="category-arrow">▼</span>
               <span class="category-icon" style="color: ${catColor} !important;">${cat.svg}</span>
-              <span class="category-title" style="color: ${catColor} !important;">${cat.name}</span>
+              <span class="category-title" style="color: ${catColor} !important;">${this.escapeHtml(cat.name)}</span>
             </div>
           </div>
 
-          <div class="category-body">
-            ${topDivs.length === 0 ? `
-              <div class="category-empty-drop" data-category="${cat.name}">
-                Nenhum diretório (arraste para cá)
+          <div class="category-body" data-category="${this.escapeHtml(cat.name)}" data-cat-id="${this.escapeHtml(cat.id)}">
+            ${catItems.length === 0 ? `
+              <div class="category-empty-drop" data-category="${this.escapeHtml(cat.name)}" data-cat-id="${this.escapeHtml(cat.id)}">
+                Arraste pastas ou arquivos para cá
               </div>
-            ` : topDivs.map(renderDivisionTree).join('')}
+            ` : catItems.map(it => {
+              const isLoose = it.itemType === 'file';
+              const unresolvedInDir = it.project ? this.getUnresolvedCommentsCountForProject(it.project.id) : 0;
+              const isActive = (it.project && this.selectedProject && this.selectedProject.id === it.project.id)
+                || (it.driveId && activeDriveFolderId && it.driveId === activeDriveFolderId && !isLoose);
+              const ext = isLoose ? (String(it.name || '').split('.').pop() || '') : '';
+
+              let iconHtml = '';
+              if (isLoose) {
+                if (it.fileType === 'audio') {
+                  iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="#a855f7"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>`;
+                } else if (it.fileType === 'image') {
+                  iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="#10b981"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>`;
+                } else if (it.fileType === 'pdf') {
+                  iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="#3b82f6"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>`;
+                } else if (it.fileType === 'video') {
+                  iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="#ef4444"><path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/></svg>`;
+                } else {
+                  iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M6 2c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6H6zm7 7V3.5L18.5 9H13z"/></svg>`;
+                }
+              } else {
+                const pColor = it.project && it.project.color;
+                iconHtml = `<svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="${pColor ? `color: ${pColor}; fill: ${pColor};` : ''}"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>`;
+              }
+
+              return `
+                <div class="project-item cat-item-row ${isLoose ? 'is-loose-file' : ''} ${isActive ? 'active' : ''}"
+                     data-id="${this.escapeHtml(it.projectId || it.id)}"
+                     data-drive-id="${this.escapeHtml(it.driveId)}"
+                     data-account-id="${this.escapeHtml(it.accountId)}"
+                     data-item-type="${this.escapeHtml(it.itemType)}"
+                     data-item-name="${this.escapeHtml(it.name)}"
+                     data-cat-item-key="${this.escapeHtml(it.itemKey)}"
+                     data-parent-cat-id="${this.escapeHtml(cat.id)}"
+                     draggable="true"
+                     title="${this.escapeHtml(it.name)}${it.linkedInfo ? ` (/${it.linkedInfo.code})` : ''}">
+                  <div class="project-item-left">
+                    ${unresolvedInDir > 0 ? `
+                      <span class="dir-unresolved-badge" title="${unresolvedInDir} comentário${unresolvedInDir > 1 ? 's' : ''} a resolver">${unresolvedInDir}</span>
+                    ` : ''}
+                    ${iconHtml}
+                    <span class="proj-label">${this.escapeHtml(it.name)}</span>
+                  </div>
+                  ${isLoose && ext ? `<span class="sidebar-ext-tag">${this.escapeHtml(ext.toUpperCase().slice(0, 4))}</span>` : ''}
+                </div>
+              `;
+            }).join('')}
           </div>
         </div>
       `;
     }).join('');
 
-    // Add Archive Section in Sidebar
-    const isArchiveCollapsed = this.isSidebarArchiveCollapsed(archivedProjects.length);
-    html += `
-      <div class="archive-section ${isArchiveCollapsed ? 'collapsed' : ''}" id="archiveSection">
-        <div class="archive-header">
-          <div class="archive-header-left">
-            <span class="year-arrow">▼</span>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 17.5L6.5 12H10v-2h4v2h3.5L12 17.5zM5.12 5l.81-1h12l.94 1H5.12z"/></svg>
-            <span>Arquivo</span>
+    // 3. Seção Arquivo (somente se houver projetos legados arquivados)
+    if (archivedProjects.length > 0) {
+      const isArchiveCollapsed = this.isSidebarArchiveCollapsed(archivedProjects.length);
+      html += `
+        <div class="archive-section ${isArchiveCollapsed ? 'collapsed' : ''}" id="archiveSection">
+          <div class="archive-header">
+            <div class="archive-header-left">
+              <span class="year-arrow">▼</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 17.5L6.5 12H10v-2h4v2h3.5L12 17.5zM5.12 5l.81-1h12l.94 1H5.12z"/></svg>
+              <span>Arquivo</span>
+            </div>
+          </div>
+          <div class="archive-projects">
+            ${[...archivedProjects].sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { numeric: true, sensitivity: 'base' })).map(p => {
+              const unresolvedInDir = this.getUnresolvedCommentsCountForProject(p.id);
+              return `
+              <div class="project-item ${this.selectedProject && this.selectedProject.id === p.id ? 'active' : ''}" data-id="${p.id}" title="${this.escapeHtml(p.name)}">
+                <div class="project-item-left">
+                  ${unresolvedInDir > 0 ? `<span class="dir-unresolved-badge">${unresolvedInDir}</span>` : ''}
+                  <svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
+                  </svg>
+                  <span class="proj-label">${this.escapeHtml(p.name)}</span>
+                </div>
+              </div>
+            `;}).join('')}
           </div>
         </div>
-        <div class="archive-projects">
-          ${archivedProjects.length === 0 ? `
-            <div style="font-size: 11px; color: var(--text-muted); padding: 8px 10px;">Nenhum projeto arquivado</div>
-          ` : [...archivedProjects].sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { numeric: true, sensitivity: 'base' })).map(p => {
-            const unresolvedInDir = this.getUnresolvedCommentsCountForProject(p.id);
-            return `
-            <div class="project-item ${this.selectedProject && this.selectedProject.id === p.id ? 'active' : ''}" data-id="${p.id}" title="${this.escapeHtml(p.name)}">
-              <div class="project-item-left">
-                ${unresolvedInDir > 0 ? `
-                  <span class="dir-unresolved-badge" title="${unresolvedInDir} comentário${unresolvedInDir > 1 ? 's' : ''} a resolver">${unresolvedInDir}</span>
-                ` : ''}
-                <svg class="proj-dir-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
-                </svg>
-                <span class="proj-label">${this.escapeHtml(p.name)}</span>
-              </div>
-            </div>
-          `;}).join('')}
-        </div>
-      </div>
-    `;
+      `;
+    }
 
     treeContainer.innerHTML = html;
 
-    // Attach click events
-    document.getElementById('btnSidebarLobby')?.addEventListener('click', () => {
-      this.lobbyCategoryFilter = 'all';
-      this.closeMobileSidebar();
-      this.goToLobby();
-    });
-
-    // Division collapse click handlers & options button
-    treeContainer.querySelectorAll('.division-header').forEach(dHdr => {
-      const divId = dHdr.getAttribute('data-division-id');
-      const catName = dHdr.getAttribute('data-category');
-      const division = (this.data?.divisions || []).find(d => d.id === divId) || { id: divId, name: dHdr.querySelector('.division-title')?.textContent, category: catName };
-
-      dHdr.addEventListener('click', (e) => {
-        if (e.target.closest('.btn-division-opt')) {
-          e.stopPropagation();
-          this.openDivisionContextMenu(e, division);
-          return;
+    // Bind Account tree expand/collapse arrows
+    treeContainer.querySelectorAll('.cloud-tree-arrow').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nodeKey = btn.getAttribute('data-node-key');
+        const accId = btn.getAttribute('data-account-id');
+        const fId = btn.getAttribute('data-folder-id') || 'root';
+        const sec = btn.getAttribute('data-section') || 'my_drive';
+        if (this.sidebarExpandedTreeNodes.has(nodeKey)) {
+          this.sidebarExpandedTreeNodes.delete(nodeKey);
+          this.renderSidebar();
+        } else {
+          this.sidebarExpandedTreeNodes.add(nodeKey);
+          this.renderSidebar();
+          this.loadSidebarTreeNode(accId, fId, sec);
         }
-        e.stopPropagation();
-        const divisionGroup = dHdr.closest('.division-group');
-        if (!divisionGroup) return;
-        const isCollapsed = divisionGroup.classList.toggle('collapsed');
-        this.toggleSidebarDivision(catName, divId, isCollapsed);
-      });
-
-      dHdr.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.openDivisionContextMenu(e, division);
       });
     });
 
-    // Year collapse click handlers (saved to localStorage - fallback)
-    treeContainer.querySelectorAll('.year-header').forEach(yHdr => {
-      yHdr.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const yearGroup = yHdr.closest('.year-group');
-        if (!yearGroup) return;
-        const yr = yHdr.getAttribute('data-year');
-        const catName = yHdr.getAttribute('data-category');
-        const isCollapsed = yearGroup.classList.toggle('collapsed');
-        this.toggleSidebarYear(catName, yr, isCollapsed);
+    // Bind Account root click -> stream account root in main area
+    treeContainer.querySelectorAll('.cloud-account-header').forEach(hdr => {
+      hdr.addEventListener('click', (e) => {
+        if (e.target.closest('.cloud-tree-arrow')) return;
+        const accId = hdr.getAttribute('data-account-id');
+        this.sidebarExpandedTreeNodes.add(`${accId}::my_drive::root`);
+        this.closeMobileSidebar();
+        this.openCloudFolder(accId, 'root', { section: 'my_drive' });
+      });
+    });
+
+    // Bind Cloud folder click in sidebar tree -> open/stream folder in main area
+    treeContainer.querySelectorAll('.cloud-tree-folder').forEach(el => {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('.cloud-tree-arrow')) return;
+        const accId = el.getAttribute('data-account-id') || 'primary-google';
+        const fId = el.getAttribute('data-folder-id') || 'root';
+        const fName = el.getAttribute('data-folder-name') || '';
+        const sec = el.getAttribute('data-section') || 'my_drive';
+        this.closeMobileSidebar();
+        this.openCloudFolder(accId, fId, { section: sec, folderName: fName });
       });
     });
 
@@ -4950,13 +5847,11 @@ class EntregaApp {
       archiveHeader.addEventListener('click', (e) => {
         e.stopPropagation();
         const isCollapsed = archiveSection.classList.toggle('collapsed');
-        try {
-          localStorage.setItem('giffu_sidebar_archive_collapsed', String(isCollapsed));
-        } catch (err) {}
+        try { localStorage.setItem('giffu_sidebar_archive_collapsed', String(isCollapsed)); } catch (err) {}
       });
     }
 
-    // Category click handlers (independent toggle & navigation)
+    // Category click handlers
     treeContainer.querySelectorAll('.category-header').forEach(hdr => {
       const catName = hdr.getAttribute('data-category');
       const cat = categories.find(c => c.name === catName);
@@ -4967,29 +5862,20 @@ class EntregaApp {
 
         if (e.target.closest('.category-arrow')) {
           e.stopPropagation();
-          // Alterna APENAS esta categoria, todas as outras ficam intactas
           const isCollapsed = group.classList.toggle('collapsed');
           this.toggleSidebarCategory(catName, isCollapsed);
           return;
         }
 
-        // Clicou no corpo/título do cabeçalho da categoria
         if (isCurrentlyCollapsed) {
-          // Se estava recolhida, abre apenas ela (as outras abertas continuam abertas)
           group.classList.remove('collapsed');
           this.setSidebarCategoryCollapsed(catName, false);
-          this.selectedProject = null;
-          this.selectedVideo = null;
-          this.currentView = 'author_lobby';
-          this.lobbyCategoryFilter = catName;
-        } else {
-          // Se já estava aberta: alterna o filtro do lobby
-          this.selectedProject = null;
-          this.selectedVideo = null;
-          this.currentView = 'author_lobby';
-          this.lobbyCategoryFilter = (this.lobbyCategoryFilter === catName) ? 'all' : catName;
         }
-
+        this.selectedProject = null;
+        this.selectedVideo = null;
+        this.currentView = 'author_lobby';
+        this.lobbyCategoryFilter = catName;
+        this.lobbySearchQuery = '';
         window.history.pushState({}, '', '/author');
         this.closeMobileSidebar();
         this.render();
@@ -4998,19 +5884,32 @@ class EntregaApp {
       hdr.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (cat) {
-          this.openCategoryContextMenu(e, cat);
-        }
+        if (cat) this.openCategoryContextMenu(e, cat);
       });
     });
 
+    // Category item & Archived project click handlers
     treeContainer.querySelectorAll('.project-item').forEach(item => {
       item.addEventListener('click', () => {
         const id = item.getAttribute('data-id');
-        const proj = this.data.projects.find(p => p.id === id);
+        const driveId = item.getAttribute('data-drive-id');
+        const accId = item.getAttribute('data-account-id') || 'primary-google';
+        const itemType = item.getAttribute('data-item-type') || 'folder';
+        const itemName = item.getAttribute('data-item-name') || '';
+
+        this.closeMobileSidebar();
+        const proj = (this.data.projects || []).find(p => p.id === id);
         if (proj) {
-          this.closeMobileSidebar();
           this.openProject(proj);
+          return;
+        }
+        if (itemType === 'file' && driveId) {
+          const parentCatId = item.getAttribute('data-parent-cat-id');
+          const catObj = categories.find(c => c.id === parentCatId);
+          const displayItem = catObj ? this.getCategoryDisplayItems(catObj).find(x => x.driveId === driveId) : null;
+          this.openCloudFileDirect(displayItem || { accountId: accId, driveId, name: itemName, fileType: 'file' });
+        } else if (driveId) {
+          this.openCloudFolder(accId, driveId, { folderName: itemName });
         }
       });
     });
@@ -5039,56 +5938,67 @@ class EntregaApp {
       this.logoutAuthor();
     });
 
-    // Ativa e rola o diretório selecionado suavemente para a visão na barra lateral
-    if (this.selectedProject) {
-      const activeItem = treeContainer.querySelector(`.project-item[data-id="${this.selectedProject.id}"]`);
-      if (activeItem) {
-        requestAnimationFrame(() => {
-          try {
-            activeItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-          } catch (e) {}
-        });
-      }
-    }
-
     this.attachDragAndDropHandlers();
   }
 
   syncSidebarActiveProject(proj = this.selectedProject) {
     if (this.isClientMode) return;
     this.selectedProject = proj || null;
-
-    if (proj) {
-      const catName = proj.category || this.getCategories()[0]?.name;
-      if (catName) {
-        this.setSidebarCategoryCollapsed(catName, false);
-      }
-    }
-
     this.renderSidebar();
-
-    if (proj) {
-      const treeContainer = document.getElementById('directoryTree');
-      const activeItem = treeContainer?.querySelector(`.project-item[data-id="${proj.id}"]`);
-      if (activeItem) {
-        requestAnimationFrame(() => {
-          try {
-            activeItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-          } catch (e) {}
-        });
-      }
-    }
   }
 
   attachDragAndDropHandlers() {
-    // Draggable elements (directories in sidebar tree and in lobby pastinhas)
-    const draggableItems = document.querySelectorAll('.project-item[draggable="true"], .folder-card[draggable="true"]');
-    draggableItems.forEach(item => {
+    // 1. Pastas na árvore de Contas da barra lateral
+    document.querySelectorAll('.cloud-tree-folder[draggable="true"]').forEach(el => {
+      el.addEventListener('dragstart', (e) => {
+        const payload = {
+          accountId: el.getAttribute('data-account-id') || 'primary-google',
+          provider: (this.getAccountById(el.getAttribute('data-account-id')) || {}).provider || 'google',
+          driveId: el.getAttribute('data-folder-id') || '',
+          itemType: 'folder',
+          fileType: 'folder',
+          name: el.getAttribute('data-folder-name') || 'Pasta'
+        };
+        if (!payload.driveId || payload.driveId === 'root') return;
+        e.dataTransfer.setData('application/cloud-item', JSON.stringify(payload));
+        e.dataTransfer.setData('text/plain', `cloud:${payload.driveId}`);
+        e.dataTransfer.effectAllowed = 'copyMove';
+        el.classList.add('is-dragging');
+        document.body.classList.add('is-dragging-directory');
+      });
+      el.addEventListener('dragend', () => {
+        el.classList.remove('is-dragging');
+        document.body.classList.remove('is-dragging-directory');
+        document.querySelectorAll('.is-drag-over').forEach(t => t.classList.remove('is-drag-over'));
+      });
+    });
+
+    // 2. Itens em Categorias (barra lateral e cards da categoria)
+    document.querySelectorAll('.project-item[draggable="true"], .folder-card[draggable="true"]').forEach(item => {
       item.addEventListener('dragstart', (e) => {
         const id = item.getAttribute('data-id');
+        const driveId = item.getAttribute('data-drive-id') || '';
+        const accId = item.getAttribute('data-account-id') || 'primary-google';
+        const itemType = item.getAttribute('data-item-type') || 'folder';
+        const itemName = item.getAttribute('data-item-name') || item.querySelector('.proj-label, .folder-name')?.textContent?.trim() || 'Item';
+        const parentCatId = item.getAttribute('data-parent-cat-id') || null;
+        const proj = (this.data?.projects || []).find(p => p.id === id) || null;
+
+        const payload = {
+          accountId: accId,
+          provider: (proj && proj.cloudProvider) || 'google',
+          driveId: driveId || (proj && (proj.isFile ? (proj.videos?.[0]?.driveFileId || proj.driveFolderId) : proj.driveFolderId)) || '',
+          itemType: (proj && (proj.isFile || proj.isIsolatedFile)) ? 'file' : itemType,
+          fileType: (proj && proj.fileType) || (itemType === 'file' ? 'file' : 'folder'),
+          name: (proj && proj.name) || itemName,
+          projectId: proj ? proj.id : null,
+          moveFromCategoryId: parentCatId
+        };
+
+        e.dataTransfer.setData('application/cloud-item', JSON.stringify(payload));
         e.dataTransfer.setData('text/plain', `proj:${id}`);
-        e.dataTransfer.setData('application/project-id', id);
-        e.dataTransfer.effectAllowed = 'move';
+        if (proj) e.dataTransfer.setData('application/project-id', proj.id);
+        e.dataTransfer.effectAllowed = 'copyMove';
         item.classList.add('is-dragging');
         document.body.classList.add('is-dragging-directory');
       });
@@ -5100,36 +6010,77 @@ class EntregaApp {
       });
     });
 
-    // Draggable divisions in sidebar tree
-    const draggableDivisions = document.querySelectorAll('.division-header[draggable="true"]');
-    draggableDivisions.forEach(divEl => {
-      divEl.addEventListener('dragstart', (e) => {
-        const divId = divEl.getAttribute('data-division-id');
-        e.dataTransfer.setData('text/plain', `div:${divId}`);
-        e.dataTransfer.setData('application/division-id', divId);
-        e.dataTransfer.effectAllowed = 'move';
-        divEl.classList.add('is-dragging');
-        document.body.classList.add('is-dragging-division');
+    // 3. Pastas e arquivos abertos na galeria principal (podem ser arrastados para qualquer Categoria na barra lateral!)
+    document.querySelectorAll('#mainContentArea .subfolder-card[data-folder-id], #mainContentArea .video-card[data-id]').forEach(card => {
+      if (card.dataset.cloudDragBound === '1') return;
+      card.dataset.cloudDragBound = '1';
+      if (!this.isClientMode && !this.isSelectionMode) {
+        card.setAttribute('draggable', 'true');
+      }
+      card.addEventListener('dragstart', (e) => {
+        if (this.isClientMode || this.isSelectionMode) return;
+        const proj = this.selectedProject;
+        if (!proj) return;
+        if (card.classList.contains('subfolder-card')) {
+          const fid = card.getAttribute('data-folder-id');
+          const folderObj = (proj.folders || []).find(f => f.id === fid);
+          if (!fid || !folderObj) return;
+          const linked = this.findLinkedClientInfo(fid);
+          const payload = {
+            accountId: folderObj.accountId || proj.accountId || 'primary-google',
+            provider: folderObj.cloudProvider || proj.cloudProvider || 'google',
+            driveId: fid,
+            itemType: 'folder',
+            fileType: 'folder',
+            name: folderObj.name || 'Pasta',
+            projectId: (linked && linked.type === 'project' && linked.project) ? linked.project.id : null
+          };
+          e.dataTransfer.setData('application/cloud-item', JSON.stringify(payload));
+        } else if (card.classList.contains('video-card')) {
+          const vidId = card.getAttribute('data-id');
+          const vidObj = (proj.videos || []).find(v => v.id === vidId);
+          if (!vidObj || !vidObj.driveFileId) return;
+          const payload = {
+            accountId: vidObj.accountId || proj.accountId || 'primary-google',
+            provider: vidObj.cloudProvider || proj.cloudProvider || 'google',
+            driveId: vidObj.driveFileId,
+            itemType: 'file',
+            fileType: this.getItemType(vidObj),
+            mimeType: vidObj.mimeType || '',
+            name: vidObj.fileName || vidObj.title || 'Arquivo'
+          };
+          e.dataTransfer.setData('application/cloud-item', JSON.stringify(payload));
+        }
+        document.body.classList.add('is-dragging-directory');
       });
-
-      divEl.addEventListener('dragend', () => {
-        divEl.classList.remove('is-dragging');
-        document.body.classList.remove('is-dragging-division');
+      card.addEventListener('dragend', () => {
+        document.body.classList.remove('is-dragging-directory');
         document.querySelectorAll('.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
       });
     });
 
-    // Drop target elements on Categories ([data-category])
-    const dropTargets = document.querySelectorAll('[data-category]');
+    // 4. Alvos de soltura nas Categorias ([data-category])
+    const dropTargets = document.querySelectorAll('#directoryTree [data-category]');
     dropTargets.forEach(target => {
+      if (target.dataset.catDropBound === '1') return;
+      target.dataset.catDropBound = '1';
+
       target.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
+        if (!e.dataTransfer) return;
+        const types = Array.from(e.dataTransfer.types || []);
+        if (types.includes('application/cloud-item') || types.includes('application/project-id')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
       });
 
       target.addEventListener('dragenter', (e) => {
-        e.preventDefault();
-        target.classList.add('is-drag-over');
+        if (!e.dataTransfer) return;
+        const types = Array.from(e.dataTransfer.types || []);
+        if (types.includes('application/cloud-item') || types.includes('application/project-id')) {
+          e.preventDefault();
+          target.classList.add('is-drag-over');
+        }
       });
 
       target.addEventListener('dragleave', (e) => {
@@ -5139,55 +6090,25 @@ class EntregaApp {
       });
 
       target.addEventListener('drop', async (e) => {
-        e.preventDefault();
-        target.classList.remove('is-drag-over');
-        const raw = e.dataTransfer.getData('text/plain') || '';
-        const divId = e.dataTransfer.getData('application/division-id') || (raw.startsWith('div:') ? raw.slice(4) : null);
-        const projId = !divId ? (e.dataTransfer.getData('application/project-id') || (raw.startsWith('proj:') ? raw.slice(5) : raw)) : null;
-        const targetCategory = target.getAttribute('data-category');
+        const rawCloud = e.dataTransfer.getData('application/cloud-item');
+        const projId = e.dataTransfer.getData('application/project-id');
+        if (!rawCloud && !projId) return;
 
-        if (divId && targetCategory) {
-          await this.moveDivisionToCategory(divId, targetCategory);
-        } else if (projId && targetCategory) {
-          await this.moveProjectToCategory(projId, targetCategory);
-        }
-      });
-    });
-
-    // Drop target elements on Divisions ([data-division-id])
-    const divisionDropTargets = document.querySelectorAll('.division-header[data-division-id]');
-    divisionDropTargets.forEach(target => {
-      target.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-      });
-
-      target.addEventListener('dragenter', (e) => {
-        e.preventDefault();
-        target.classList.add('is-drag-over');
-      });
-
-      target.addEventListener('dragleave', (e) => {
-        if (!target.contains(e.relatedTarget)) {
-          target.classList.remove('is-drag-over');
-        }
-      });
-
-      target.addEventListener('drop', async (e) => {
         e.preventDefault();
         e.stopPropagation();
-        target.classList.remove('is-drag-over');
-        const raw = e.dataTransfer.getData('text/plain') || '';
-        const draggedDivId = e.dataTransfer.getData('application/division-id') || (raw.startsWith('div:') ? raw.slice(4) : null);
-        const projId = !draggedDivId ? (e.dataTransfer.getData('application/project-id') || (raw.startsWith('proj:') ? raw.slice(5) : raw)) : null;
-        const targetDivId = target.getAttribute('data-division-id');
-        const targetCategory = target.getAttribute('data-category');
+        document.querySelectorAll('.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+        const targetCategory = target.getAttribute('data-cat-id') || target.getAttribute('data-category');
+        if (!targetCategory) return;
 
-        if (draggedDivId && targetDivId) {
-          if (draggedDivId === targetDivId) return;
-          await this.moveDivisionToParent(draggedDivId, targetDivId, targetCategory);
-        } else if (projId && targetDivId) {
-          await this.moveProjectToDivision(projId, targetDivId);
+        if (rawCloud) {
+          try {
+            const payload = JSON.parse(rawCloud);
+            await this.addCloudItemToCategory(targetCategory, payload);
+            return;
+          } catch (_) {}
+        }
+        if (projId) {
+          await this.moveProjectToCategory(projId, target.getAttribute('data-category') || targetCategory);
         }
       });
     });
@@ -6226,6 +7147,44 @@ class EntregaApp {
     const isScoped = this.isClientMode && this.scopedFolderId;
     const scopedFolderObj = isScoped ? (folders.find(f => f.id === this.scopedFolderId) || null) : null;
 
+    if (!this.isClientMode && proj && proj._isLiveCloud && this.cloudBrowseState) {
+      const st = this.cloudBrowseState;
+      const acc = this.getAccountById(st.accountId);
+      const accLabel = (acc && (acc.email || acc.name)) || 'Google Drive';
+      const isShared = st.section === 'shared';
+      const ancestors = Array.isArray(st.ancestors) ? st.ancestors : [];
+
+      if (st.folderId === 'root' && !isShared) {
+        return `<h1 class="project-heading">${this.escapeHtml(accLabel)}</h1>`;
+      }
+
+      const crumbs = [];
+      crumbs.push({ id: 'root', name: accLabel, section: 'my_drive' });
+      if (isShared) {
+        crumbs.push({ id: 'root', name: 'Compartilhados comigo', section: 'shared' });
+      }
+      if (ancestors.length > 0) {
+        ancestors.forEach(a => {
+          if (a.id !== 'root') crumbs.push({ id: a.id, name: a.name, section: 'my_drive' });
+        });
+      } else if (st.folderId && st.folderId !== 'root') {
+        crumbs.push({ id: st.folderId, name: proj.name || st.folderName || 'Pasta', section: st.section || 'my_drive' });
+      }
+
+      return `
+        <nav class="gallery-breadcrumb-nav">
+          ${crumbs.map((c, idx) => {
+            const isLast = idx === crumbs.length - 1;
+            const sep = idx > 0 ? `<span class="gallery-crumb-sep">&gt;</span>` : '';
+            if (isLast) {
+              return `${sep}<h1 class="gallery-crumb-current">${this.escapeHtml(c.name)}</h1>`;
+            }
+            return `${sep}<a class="gallery-crumb-link live-cloud-crumb-link" data-account-id="${this.escapeHtml(st.accountId)}" data-folder-id="${this.escapeHtml(c.id)}" data-section="${this.escapeHtml(c.section || 'my_drive')}" data-folder-name="${this.escapeHtml(c.name)}" title="Ir para ${this.escapeHtml(c.name)}">${this.escapeHtml(c.name)}</a>`;
+          }).join('')}
+        </nav>
+      `;
+    }
+
     if (isScoped && scopedFolderObj) {
       if (breadcrumbTrail.length <= 1) {
         return `<h1 class="project-heading">${this.escapeHtml(currentFolder ? currentFolder.name : scopedFolderObj.name)}</h1>`;
@@ -6279,23 +7238,23 @@ class EntregaApp {
     this.cleanupPhotoFullscreen();
     this.cleanupMosaicListeners();
 
-    // Empty state when no projects exist
-    if (!this.selectedProject || !this.data.projects || this.data.projects.length === 0) {
+    // Empty state when no projects or live cloud account is selected
+    if (!this.selectedProject || (!this.selectedProject._isLiveCloud && (!this.data.projects || this.data.projects.length === 0))) {
       container.innerHTML = `
         <div style="text-align: center; padding: 80px 20px; max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; align-items: center;">
           <div style="width: 56px; height: 56px; border-radius: 50%; background: var(--brand-orange-subtle); color: var(--brand-orange); display: flex; align-items: center; justify-content: center; margin-bottom: 20px;">
             <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
           </div>
-          <h2 style="font-size: 18px; font-weight: 700; margin-bottom: 8px;">Nenhum diretório espelhado</h2>
-          <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 24px; line-height: 1.5;">Cole o link de uma pasta do Google Drive para gerar o link de entrega para seus clientes.</p>
-          <button class="btn-primary" id="btnEmptyAddDir" style="padding: 10px 20px; font-size: 14px;">
+          <h2 style="font-size: 18px; font-weight: 700; margin-bottom: 8px;">Conecte uma conta em nuvem</h2>
+          <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 24px; line-height: 1.5;">Adicione uma conta do Google Drive, Dropbox, OneDrive ou Box para espelhar seus diretórios em streaming.</p>
+          <button class="btn-primary" id="btnEmptyAddAccount" style="padding: 10px 20px; font-size: 14px;">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
-            Adicionar Primeiro Diretório
+            Conectar Conta
           </button>
         </div>
       `;
-      document.getElementById('btnEmptyAddDir')?.addEventListener('click', () => {
-        this.openAddDirectoryModal();
+      document.getElementById('btnEmptyAddAccount')?.addEventListener('click', () => {
+        this.openManageAccountsModal();
       });
       return;
     }
@@ -6304,6 +7263,11 @@ class EntregaApp {
     if (!gData) return;
     const { proj, folders, currentFolder, breadcrumbTrail, targetFolderForCopy, copyCode, clientUrl, customDisplayUrl, currentLocationFolderId, scopedFolder, currentLocationName, searchPlaceholder, hasMultipleTypes, allItems, videoCount, imageCount, audioCount, pdfCount, fileCount, filteredItems, showCopyLinkBtn, isClientMosaic, effectiveCust } = gData;
 
+    const isLiveUnlinkedRoot = Boolean(proj._isLiveCloud && (proj.driveFolderId === 'root' || proj.driveFolderId === 'shared_drives'));
+    const liveFolderLinkedInfo = (!this.isClientMode && proj._isLiveCloud && !isLiveUnlinkedRoot)
+      ? this.findLinkedClientInfo(proj.driveFolderId)
+      : null;
+    const isLiveUnlinkedFolder = Boolean(!this.isClientMode && proj._isLiveCloud && !isLiveUnlinkedRoot && !liveFolderLinkedInfo);
     const showEditorialHero = Boolean(isClientMosaic);
     const showViewModeSwitcher = !this.isClientMode
       || (effectiveCust && effectiveCust.mosaicEnabled && effectiveCust.allowClientViewSwitch)
@@ -6319,20 +7283,20 @@ class EntregaApp {
       ${(!showEditorialHero || !this.isClientMode) ? `
       <div class="content-header-row gallery-title-header-row ${showEditorialHero ? 'author-mosaic-admin-bar' : ''}">
         <div class="project-title-wrapper">
-          ${showCopyLinkBtn ? `
-            <button class="icon-action-btn" id="btnCopyLink" title="Copiar link de entrega${targetFolderForCopy ? ` da pasta "${targetFolderForCopy.name}"` : ''}: .../${copyCode}">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+          ${isLiveUnlinkedFolder ? `
+            <button class="btn-create-client-link" id="btnCreateClientLink" data-account-id="${this.escapeHtml(proj.accountId || 'primary-google')}" data-drive-id="${this.escapeHtml(proj.driveFolderId)}" data-item-name="${this.escapeHtml(proj.name)}" title="Criar página de cliente para esta pasta e copiar o link">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+              <span>Criar Link</span>
             </button>
-          ` : ''}
-
-          ${(!this.isClientMode && currentFolder) ? `
-            <button class="icon-action-btn" id="btnPinFolder" title="Fixar pasta &quot;${this.escapeHtml(currentFolder.name)}&quot; como novo diretório na divisão ${this.escapeHtml(proj.division || '')}">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/></svg>
+          ` : (!isLiveUnlinkedRoot && showCopyLinkBtn ? `
+            <button class="icon-action-btn ${!this.isClientMode ? 'btn-copy-link-pill' : ''}" id="btnCopyLink" title="Copiar link de entrega${targetFolderForCopy ? ` da pasta "${targetFolderForCopy.name}"` : ''}: .../${liveFolderLinkedInfo ? liveFolderLinkedInfo.code : copyCode}">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+              ${!this.isClientMode ? '<span>Copiar Link</span>' : ''}
             </button>
-          ` : ''}
+          ` : '')}
           
-          ${!this.isClientMode ? `
-            <button class="icon-action-btn" id="btnEditProject" title="${currentFolder ? 'Editar configurações da pasta' : 'Editar título e link do Drive espelhado'}">
+          ${(!this.isClientMode && !isLiveUnlinkedRoot) ? `
+            <button class="icon-action-btn" id="btnEditProject" title="${currentFolder ? 'Editar configurações da pasta' : 'Editar e customizar página do cliente'}">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
             </button>
           ` : ''}
@@ -6341,16 +7305,23 @@ class EntregaApp {
             ${this.renderGalleryBreadcrumbHtml(gData)}
           </div>
 
-          ${(() => {
+          ${(!proj._isLiveCloud) ? (() => {
             const unresolvedInProj = this.getUnresolvedCommentsCountForProject(proj.id);
             return unresolvedInProj > 0 ? `
               <span class="dir-unresolved-badge header-dir-badge" title="${unresolvedInProj} comentário${unresolvedInProj > 1 ? 's' : ''} a resolver neste diretório">
                 ${unresolvedInProj}
               </span>
             ` : '';
-          })()}
+          })() : ''}
         </div>
       </div>
+      ` : ''}
+
+      ${(proj._isLiveCloud && this.cloudBrowseState && this.cloudBrowseState.isStreaming) ? `
+        <div class="live-cloud-streaming-bar" id="liveCloudStreamingBar">
+          <span class="btn-link-spinner"></span>
+          <span>Carregando diretórios em streaming...</span>
+        </div>
       ` : ''}
 
       <!-- Gallery Toolbar Section: Search on Left, Action Buttons on Right -->
@@ -6601,11 +7572,25 @@ class EntregaApp {
     `;
 
     // Static Header & Toolbar Bindings
+    this.bindLiveBreadcrumbLinks(container);
+
+    document.getElementById('btnCreateClientLink')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      await this.handleCreateOrCopyClientLink({
+        accountId: btn.getAttribute('data-account-id') || proj.accountId || 'primary-google',
+        driveId: btn.getAttribute('data-drive-id') || proj.driveFolderId,
+        itemType: 'folder',
+        name: btn.getAttribute('data-item-name') || proj.name,
+        triggerBtn: btn
+      });
+    });
+
     document.getElementById('btnCopyLink')?.addEventListener('click', () => {
       const currentG = this.getGalleryData();
-      const currentUrl = currentG ? currentG.clientUrl : clientUrl;
-      const currentCode = currentG ? currentG.copyCode : copyCode;
-      navigator.clipboard.writeText(currentUrl);
+      const linkedLive = (proj._isLiveCloud && proj.driveFolderId) ? this.findLinkedClientInfo(proj.driveFolderId) : null;
+      const currentUrl = linkedLive ? linkedLive.url : (currentG ? currentG.clientUrl : clientUrl);
+      const currentCode = linkedLive ? linkedLive.code : (currentG ? currentG.copyCode : copyCode);
+      this.copyTextToClipboardSafe(currentUrl);
       window.showToast(`Link copiado: .../${currentCode}`);
     });
 
@@ -6687,8 +7672,21 @@ class EntregaApp {
       this.pinCurrentFolder();
     });
 
-    document.getElementById('btnEditProject')?.addEventListener('click', () => {
+    document.getElementById('btnEditProject')?.addEventListener('click', async () => {
       const currentG = this.getGalleryData();
+      if (proj._isLiveCloud && proj.driveFolderId && proj.driveFolderId !== 'root' && proj.driveFolderId !== 'shared_drives') {
+        const linked = await this.handleCreateOrCopyClientLink({
+          accountId: proj.accountId || 'primary-google',
+          driveId: proj.driveFolderId,
+          itemType: 'folder',
+          name: proj.name,
+          silentCopy: true
+        });
+        if (linked && linked.project) {
+          this.openEditProjectModal(linked.project);
+        }
+        return;
+      }
       if (currentG && currentG.currentFolder) {
         this.openEditFolderModal(currentG.currentFolder, currentG.proj);
       } else if (currentG && currentG.proj) {
@@ -6721,6 +7719,14 @@ class EntregaApp {
     });
 
     document.getElementById('btnSyncDrive')?.addEventListener('click', async () => {
+      if (proj._isLiveCloud) {
+        this.openCloudFolder(proj.accountId || 'primary-google', proj.driveFolderId || 'root', {
+          section: this.cloudBrowseState?.section || 'my_drive',
+          folderName: proj.name,
+          forceRefresh: true
+        });
+        return;
+      }
       window.showToast('Espelhando pasta do Google Drive...');
       try {
         const res = await window.API.syncDrive(proj.id, proj.driveLink);
@@ -7566,8 +8572,12 @@ class EntregaApp {
                 const directFiles = (proj.videos || []).filter(v => (v.driveFolderId || v.folderId) === sub.id).length;
                 const directChildren = folders.filter(f => f.parentId === sub.id).length;
                 let countStr = '';
+                const isLiveCloudSub = Boolean(proj._isLiveCloud);
+                const subLinkedInfo = isLiveCloudSub ? this.findLinkedClientInfo(sub.id) : null;
                 if (isSubLocked) {
                   countStr = 'Protegida por senha';
+                } else if (isLiveCloudSub) {
+                  countStr = subLinkedInfo ? `Link ativo • /${subLinkedInfo.code}` : 'Pasta na nuvem';
                 } else if (directChildren > 0 && directFiles > 0) {
                   countStr = `${directChildren} pasta${directChildren > 1 ? 's' : ''} • ${directFiles} arquivo${directFiles > 1 ? 's' : ''}`;
                 } else if (directChildren > 0) {
@@ -7578,11 +8588,12 @@ class EntregaApp {
                   countStr = 'Vazia';
                 }
                 const isFolderSelected = this.isSelectionMode && this.selectedFolderIds && this.selectedFolderIds.has(sub.id);
-                const unresolvedInSub = this.getUnresolvedCommentsCountForFolder(proj, sub.id);
-                const subCode = sub.customUrl || sub.shortCode || sub.id;
+                const unresolvedInSub = isLiveCloudSub ? 0 : this.getUnresolvedCommentsCountForFolder(proj, sub.id);
+                const subCode = subLinkedInfo ? subLinkedInfo.code : (sub.customUrl || sub.shortCode || sub.id);
+                const subHasLink = !isLiveCloudSub || Boolean(subLinkedInfo);
 
                 return `
-                  <div class="subfolder-card ${isFolderSelected ? 'selected-for-batch' : ''}" data-folder-id="${sub.id}" ${canAdminReorderSubs ? 'draggable="true"' : ''} title="${this.isSelectionMode ? (isFolderSelected ? 'Desmarcar pasta ' + sub.name : 'Selecionar pasta ' + sub.name) : 'Abrir pasta ' + sub.name}">
+                  <div class="subfolder-card ${isFolderSelected ? 'selected-for-batch' : ''}" data-folder-id="${sub.id}" data-account-id="${this.escapeHtml(sub.accountId || proj.accountId || 'primary-google')}" ${(canAdminReorderSubs || (!this.isClientMode && !this.isSelectionMode)) ? 'draggable="true"' : ''} title="${this.isSelectionMode ? (isFolderSelected ? 'Desmarcar pasta ' + sub.name : 'Selecionar pasta ' + sub.name) : 'Abrir pasta ' + sub.name}">
                     ${this.isSelectionMode ? `
                       <div class="subfolder-checkbox-container ${isFolderSelected ? 'checked' : ''}" data-folder-id="${sub.id}" title="${isFolderSelected ? 'Desmarcar' : 'Selecionar'}">
                         ${isFolderSelected ? `
@@ -7590,12 +8601,12 @@ class EntregaApp {
                         ` : ''}
                       </div>
                     ` : ''}
-                    <div class="subfolder-icon-wrap" style="${sub.color ? `color: ${sub.color};` : ''}">
+                    <div class="subfolder-icon-wrap" style="${sub.color ? `color: ${sub.color};` : (subLinkedInfo ? 'color: var(--brand-orange);' : '')}">
                       <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
                     </div>
                     <div class="subfolder-info">
-                      <span class="subfolder-name" title="${sub.name}">${sub.name}</span>
-                      <span class="subfolder-count">${countStr}</span>
+                      <span class="subfolder-name" title="${this.escapeHtml(sub.name)}">${this.escapeHtml(sub.name)}</span>
+                      <span class="subfolder-count">${this.escapeHtml(countStr)}</span>
                     </div>
                     <div class="subfolder-actions">
                       ${isSubProtected ? `
@@ -7606,8 +8617,9 @@ class EntregaApp {
                       ${unresolvedInSub > 0 ? `
                         <span class="col-unresolved-badge" title="${unresolvedInSub} comentário${unresolvedInSub > 1 ? 's' : ''} a resolver">${unresolvedInSub}</span>
                       ` : ''}
-                      <button class="subfolder-copy-btn" data-folder-id="${sub.id}" data-folder-name="${sub.name}" data-short-code="${subCode}" title="Copiar link desta pasta: https://${this.data?.settings?.baseDomain || 'giffu.com.br'}/${subCode}">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+                      <button class="subfolder-copy-btn ${subHasLink ? 'has-client-link' : 'is-create-link-btn'}" data-folder-id="${sub.id}" data-folder-name="${this.escapeHtml(sub.name)}" data-short-code="${this.escapeHtml(subCode)}" data-has-link="${subHasLink ? '1' : '0'}" data-account-id="${this.escapeHtml(sub.accountId || proj.accountId || 'primary-google')}" title="${subHasLink ? `Copiar link desta pasta: .../${subCode}` : 'Criar página do cliente e copiar link'}">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+                        ${!this.isClientMode ? `<span class="subfolder-link-text">${subHasLink ? 'Copiar Link' : 'Criar Link'}</span>` : ''}
                       </button>
                       ${!this.isSelectionMode ? `
                         <div class="subfolder-chevron">
@@ -7627,6 +8639,15 @@ class EntregaApp {
     let itemsGridHtml = '';
     if (allItems.length === 0) {
       if (subfoldersAtLevel.length === 0 && !isSearching) {
+        if (proj._isLiveCloud && this.cloudBrowseState && this.cloudBrowseState.isStreaming) {
+          itemsGridHtml = `
+            <div class="gallery-empty-state" style="padding: 48px 20px;">
+              <div class="btn-link-spinner" style="width: 24px; height: 24px; margin-bottom: 12px;"></div>
+              <h3>Carregando pasta em streaming...</h3>
+              <p>Buscando pastas e arquivos em <strong>${this.escapeHtml(currentLocationName)}</strong></p>
+            </div>
+          `;
+        } else {
         itemsGridHtml = `
           <div class="gallery-empty-state">
             <div class="gallery-empty-icon">
@@ -7651,6 +8672,7 @@ class EntregaApp {
             `}
           </div>
         `;
+        }
       }
     } else if (filteredItems.length === 0) {
       if (!isSearching) {
@@ -8694,6 +9716,20 @@ class EntregaApp {
           return;
         }
 
+        if (proj._isLiveCloud && !this.isClientMode) {
+          const subFolderObj = folders.find(f => f.id === targetFid);
+          const nextAncestors = [...((this.cloudBrowseState && this.cloudBrowseState.ancestors) || [])];
+          if (subFolderObj && !nextAncestors.some(a => a.id === subFolderObj.id)) {
+            nextAncestors.push({ id: subFolderObj.id, name: subFolderObj.name });
+          }
+          this.openCloudFolder(
+            (subFolderObj && subFolderObj.accountId) || proj.accountId || 'primary-google',
+            targetFid,
+            { section: 'my_drive', folderName: (subFolderObj && subFolderObj.name) || '', ancestors: nextAncestors }
+          );
+          return;
+        }
+
         this.gallerySearchQuery = '';
         this.currentFolderId = targetFid;
         this.selectedMediaIds.clear();
@@ -8718,16 +9754,32 @@ class EntregaApp {
     });
 
     container.querySelectorAll('.subfolder-copy-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', async (e) => {
         e.stopPropagation();
         const fId = btn.getAttribute('data-folder-id');
         const folderObj = folders.find(f => f.id === fId);
-        const subCode = (folderObj && folderObj.shortCode) || btn.getAttribute('data-short-code') || fId;
+        const hasLink = btn.getAttribute('data-has-link') !== '0';
+        if (!hasLink && !this.isClientMode) {
+          await this.handleCreateOrCopyClientLink({
+            accountId: btn.getAttribute('data-account-id') || proj.accountId || 'primary-google',
+            driveId: fId,
+            itemType: 'folder',
+            name: btn.getAttribute('data-folder-name') || (folderObj && folderObj.name) || 'Pasta',
+            triggerBtn: btn
+          });
+          return;
+        }
+        const linked = proj._isLiveCloud ? this.findLinkedClientInfo(fId) : null;
+        const subCode = (linked && linked.code) || (folderObj && (folderObj.customUrl || folderObj.shortCode)) || btn.getAttribute('data-short-code') || fId;
         const subClientUrl = `${window.location.origin}/${subCode}`;
-        navigator.clipboard.writeText(subClientUrl);
+        await this.copyTextToClipboardSafe(subClientUrl);
         window.showToast(`Link copiado: .../${subCode}`);
       });
     });
+
+    if (!this.isClientMode) {
+      this.attachDragAndDropHandlers();
+    }
 
     // Subfolder checkbox toggle in selection mode
     container.querySelectorAll('.subfolder-checkbox-container').forEach(cb => {
@@ -10490,16 +11542,27 @@ class EntregaApp {
     const isCommentsAllowed = this.isCommentsAllowedForVideo(vid, proj);
     const showCommentsBtn = (!this.isClientMode) || isCommentsAllowed;
     const showVideoCopyBtn = (!this.isClientMode) || this.isShareAllowedForVideo(vid, proj);
+    const liveFileLinkedInfo = (!this.isClientMode && proj._isLiveCloud && vid.driveFileId)
+      ? this.findLinkedClientInfo(vid.driveFileId)
+      : null;
+    const isLiveUnlinkedFile = Boolean(!this.isClientMode && proj._isLiveCloud && !liveFileLinkedInfo);
+    const effectiveFileCode = liveFileLinkedInfo ? liveFileLinkedInfo.code : fileCode;
 
     container.innerHTML = `
       <!-- Breadcrumb Header Row (Sketch 3) -->
       <div class="content-header-row">
         <div class="project-title-wrapper">
-          ${showVideoCopyBtn ? `
-            <button class="icon-action-btn" id="btnCopyVideoLink" title="Copiar link direto d${isAudio ? 'o áudio' : (isImage ? 'a foto' : (isOtherFile ? 'o arquivo' : 'o vídeo'))}: .../${fileCode}">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+          ${showVideoCopyBtn ? (isLiveUnlinkedFile ? `
+            <button class="btn-create-client-link" id="btnCopyVideoLink" data-create-link="1" title="Criar página do cliente para este arquivo e copiar o link">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+              <span>Criar Link</span>
             </button>
-          ` : ''}
+          ` : `
+            <button class="icon-action-btn ${!this.isClientMode ? 'btn-copy-link-pill' : ''}" id="btnCopyVideoLink" title="Copiar link direto d${isAudio ? 'o áudio' : (isImage ? 'a foto' : (isOtherFile ? 'o arquivo' : 'o vídeo'))}: .../${effectiveFileCode}">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+              ${!this.isClientMode ? '<span>Copiar Link</span>' : ''}
+            </button>
+          `) : ''}
 
           ${!this.isClientMode ? `
             <button class="icon-action-btn" id="btnEditMedia" title="Editar arquivo">
@@ -11069,11 +12132,23 @@ class EntregaApp {
       this.toggleComments();
     });
 
-    document.getElementById('btnCopyVideoLink')?.addEventListener('click', () => {
+    document.getElementById('btnCopyVideoLink')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
       const curVid = this.selectedVideo || vid;
-      const curCode = curVid.shortCode || curVid.id;
-      const curClientUrl = `${window.location.origin}/${curCode}`;
-      navigator.clipboard.writeText(curClientUrl);
+      if (!this.isClientMode && proj._isLiveCloud && btn.getAttribute('data-create-link') === '1') {
+        await this.handleCreateOrCopyClientLink({
+          accountId: curVid.accountId || proj.accountId || 'primary-google',
+          driveId: curVid.driveFileId || proj.driveFolderId,
+          itemType: 'file',
+          name: curVid.fileName || curVid.title || 'Arquivo',
+          triggerBtn: btn
+        });
+        return;
+      }
+      const linked = (!this.isClientMode && proj._isLiveCloud && curVid.driveFileId) ? this.findLinkedClientInfo(curVid.driveFileId) : null;
+      const curCode = (linked && linked.code) || curVid.shortCode || curVid.id;
+      const curClientUrl = (linked && linked.url) || `${window.location.origin}/${curCode}`;
+      await this.copyTextToClipboardSafe(curClientUrl);
       window.showToast(`Link copiado: .../${curCode}`);
     });
 
@@ -11086,6 +12161,15 @@ class EntregaApp {
       this.selectedVideo = null;
       this.currentFolderId = targetFolderId;
       this.currentView = this.isClientMode ? 'client_gallery' : 'author';
+      if (!this.isClientMode && proj && proj._isLiveCloud) {
+        if (proj.isFile && this.lobbyCategoryFilter && this.lobbyCategoryFilter !== 'all') {
+          this.selectedProject = null;
+          this.currentView = 'author_lobby';
+        }
+        window.history.pushState({}, '', '/author');
+        this.render();
+        return;
+      }
       const targetFolderObj = folders.find(f => f.id === this.currentFolderId);
       const backUrl = this.isClientMode 
         ? `/${(targetFolderObj && targetFolderObj.shortCode) || (this.scopedFolderId && folders.find(f => f.id === this.scopedFolderId)?.shortCode) || proj.shortCode || proj.slug}` 
@@ -12789,15 +13873,25 @@ class EntregaApp {
       if (elThumb) elThumb.style.width = '0%';
 
       try {
-        const res = await window.API.uploadFile(
-          proj.id,
-          targetFolderId,
-          file,
-          (percent) => {
-            if (elPct) elPct.textContent = `${percent}%`;
-            if (elThumb) elThumb.style.width = `${percent}%`;
-          }
-        );
+        const res = proj._isLiveCloud
+          ? await window.API.uploadLiveFiles(
+              proj.accountId || 'primary-google',
+              targetFolderId || proj.driveFolderId || 'root',
+              [file],
+              (percent) => {
+                if (elPct) elPct.textContent = `${percent}%`;
+                if (elThumb) elThumb.style.width = `${percent}%`;
+              }
+            )
+          : await window.API.uploadFile(
+              proj.id,
+              targetFolderId,
+              file,
+              (percent) => {
+                if (elPct) elPct.textContent = `${percent}%`;
+                if (elThumb) elThumb.style.width = `${percent}%`;
+              }
+            );
 
         if (res.items && res.items.length > 0) {
           res.items.forEach(it => {
@@ -13026,6 +14120,8 @@ class EntregaApp {
               if (!confirm('Deseja realmente desconectar esta conta de armazenamento?')) return;
               try {
                 await API.removeAccount(accId);
+                await this.fetchData();
+                this.renderSidebar();
                 window.showToast('Conta desconectada com sucesso.');
                 this.openManageAccountsModal();
               } catch (err) {
@@ -13044,7 +14140,24 @@ class EntregaApp {
     }
   }
 
-  openConnectAccountModal(provider) {
+  async openConnectAccountModal(provider) {
+    // Para outra conta Google: usa OAuth real do Google Drive para espelhamento completo estilo AirExplorer!
+    if (provider === 'google' && window.Auth && typeof window.Auth.connectAdditionalGoogleAccount === 'function') {
+      try {
+        window.showToast('Abrindo login do Google para conectar conta adicional...');
+        await window.Auth.connectAdditionalGoogleAccount();
+        await this.fetchData();
+        this.renderSidebar();
+        window.showToast('Nova conta Google Drive conectada e espelhada! ✓');
+        this.openManageAccountsModal();
+      } catch (err) {
+        if (err && err.message && !/cancel/i.test(err.message)) {
+          window.showToast(err.message, 'error');
+        }
+      }
+      return;
+    }
+
     const modal = document.getElementById('modalConnectAccount');
     if (!modal) return;
 
@@ -13546,6 +14659,83 @@ class EntregaApp {
       }
     }
 
+    // 1.5 Pasta na árvore de Contas da barra lateral (.cloud-tree-folder)
+    const cloudTreeEl = target.closest('.cloud-tree-folder[data-folder-id]');
+    if (cloudTreeEl) {
+      const fId = cloudTreeEl.getAttribute('data-folder-id');
+      if (fId && fId !== 'root') {
+        const accId = cloudTreeEl.getAttribute('data-account-id') || 'primary-google';
+        const fName = cloudTreeEl.getAttribute('data-folder-name') || 'Pasta';
+        const linked = this.findLinkedClientInfo(fId);
+        if (linked && linked.type === 'project' && linked.project) {
+          return {
+            type: 'project',
+            id: linked.project.id,
+            name: linked.project.name,
+            title: linked.project.name,
+            color: linked.project.color || null,
+            item: linked.project,
+            accountId: accId,
+            driveId: fId
+          };
+        }
+        return {
+          type: 'folder',
+          id: fId,
+          driveId: fId,
+          accountId: accId,
+          name: fName,
+          title: fName,
+          color: null,
+          item: { id: fId, name: fName, accountId: accId },
+          projectId: linked && linked.project ? linked.project.id : `live-${accId}`,
+          project: linked && linked.project ? linked.project : { _isLiveCloud: true, accountId: accId, driveFolderId: fId, name: fName }
+        };
+      }
+    }
+
+    // 1.6 Item dentro de Categoria na barra lateral ou grade (.cat-item-row, .category-bookmark-card)
+    const catItemEl = target.closest('.cat-item-row, .category-bookmark-card');
+    if (catItemEl) {
+      const projId = catItemEl.getAttribute('data-id');
+      const driveId = catItemEl.getAttribute('data-drive-id') || '';
+      const accId = catItemEl.getAttribute('data-account-id') || 'primary-google';
+      const itemType = catItemEl.getAttribute('data-item-type') || 'folder';
+      const itemName = catItemEl.getAttribute('data-item-name') || 'Item';
+      const catItemKey = catItemEl.getAttribute('data-cat-item-key') || projId || driveId;
+      const parentCatId = catItemEl.getAttribute('data-parent-cat-id') || null;
+      const proj = (this.data.projects || []).find(p => p.id === projId) || null;
+      if (proj) {
+        return {
+          type: 'project',
+          id: proj.id,
+          name: proj.name,
+          title: proj.name,
+          color: proj.color || null,
+          item: proj,
+          driveId: driveId || proj.driveFolderId,
+          accountId: accId,
+          parentCategoryId: parentCatId,
+          categoryItemKey: catItemKey,
+          isLoose: Boolean(proj.isFile || proj.isIsolatedFile)
+        };
+      }
+      return {
+        type: itemType === 'file' ? 'file' : 'folder',
+        id: driveId || catItemKey,
+        driveId,
+        accountId: accId,
+        name: itemName,
+        title: itemName,
+        color: null,
+        item: { id: driveId, driveFileId: driveId, name: itemName, title: itemName, accountId: accId },
+        projectId: `live-${accId}`,
+        project: { _isLiveCloud: true, accountId: accId, driveFolderId: driveId, name: itemName },
+        parentCategoryId: parentCatId,
+        categoryItemKey: catItemKey
+      };
+    }
+
     // 2. Pasta Interna (.macos-col-folder, .subfolder-card, .gallery-crumb-link)
     const folderEl = target.closest('.macos-col-folder, .subfolder-card[data-folder-id], .gallery-crumb-link[data-folder-id]');
     if (folderEl) {
@@ -13668,11 +14858,28 @@ class EntregaApp {
       if (this.isClientMode && proj && !this.isShareAllowedForFolder(folder, proj)) {
         return null;
       }
-      const code = folder.shortCode || folder.id;
+      if (proj && proj._isLiveCloud) {
+        const linked = this.findLinkedClientInfo(folder.id || ctxItem.driveId);
+        if (linked) {
+          return { url: linked.url, code: linked.code, title: folder.name || 'Pasta', hasLink: true };
+        }
+        return this.isClientMode ? null : {
+          url: null,
+          code: null,
+          title: folder.name || 'Pasta',
+          hasLink: false,
+          needsCreate: true,
+          accountId: folder.accountId || ctxItem.accountId || proj.accountId || 'primary-google',
+          driveId: folder.id || ctxItem.driveId,
+          itemType: 'folder'
+        };
+      }
+      const code = folder.customUrl || folder.shortCode || folder.id;
       return {
         url: `${window.location.origin}/${code}`,
         code: code,
-        title: folder.name || 'Pasta'
+        title: folder.name || 'Pasta',
+        hasLink: true
       };
     }
 
@@ -13684,11 +14891,28 @@ class EntregaApp {
       if (this.isClientMode && proj && !this.isShareAllowedForVideo(file, proj)) {
         return null;
       }
+      if (proj && proj._isLiveCloud) {
+        const linked = this.findLinkedClientInfo(file.driveFileId || ctxItem.driveId);
+        if (linked) {
+          return { url: linked.url, code: linked.code, title: file.fileName || file.title || 'Arquivo', hasLink: true };
+        }
+        return this.isClientMode ? null : {
+          url: null,
+          code: null,
+          title: file.fileName || file.title || 'Arquivo',
+          hasLink: false,
+          needsCreate: true,
+          accountId: file.accountId || ctxItem.accountId || proj.accountId || 'primary-google',
+          driveId: file.driveFileId || ctxItem.driveId,
+          itemType: 'file'
+        };
+      }
       const code = file.shortCode || file.id;
       return {
         url: `${window.location.origin}/${code}`,
         code: code,
-        title: file.fileName || file.title || 'Arquivo'
+        title: file.fileName || file.title || 'Arquivo',
+        hasLink: true
       };
     }
 
@@ -13893,7 +15117,7 @@ class EntregaApp {
 
     // Action 2: Editar (Abre janela padrão do elemento)
     const btnEdit = document.getElementById('ctxBtnEdit');
-    btnEdit?.addEventListener('click', (e) => {
+    btnEdit?.addEventListener('click', async (e) => {
       e.stopPropagation();
       const item = this.activeUniversalContextItem;
       this.closeUniversalContextMenu();
@@ -13906,8 +15130,34 @@ class EntregaApp {
       } else if (item.type === 'project') {
         this.openEditProjectModal(item.item);
       } else if (item.type === 'folder') {
+        if (item.project && item.project._isLiveCloud) {
+          const linked = await this.handleCreateOrCopyClientLink({
+            accountId: item.accountId || item.project.accountId || 'primary-google',
+            driveId: item.driveId || item.id,
+            itemType: 'folder',
+            name: item.title || item.name || 'Pasta',
+            silentCopy: true
+          });
+          if (linked && linked.project) {
+            this.openEditProjectModal(linked.project);
+          }
+          return;
+        }
         this.openEditFolderModal(item.item, item.project);
       } else if (item.type === 'file') {
+        if (item.project && item.project._isLiveCloud) {
+          const linked = await this.handleCreateOrCopyClientLink({
+            accountId: item.accountId || item.project.accountId || 'primary-google',
+            driveId: item.driveId || (item.item && item.item.driveFileId),
+            itemType: 'file',
+            name: item.title || item.name || 'Arquivo',
+            silentCopy: true
+          });
+          if (linked && linked.project && linked.project.videos && linked.project.videos[0]) {
+            this.openEditMediaModal(linked.project.videos[0], linked.project);
+          }
+          return;
+        }
         this.openEditMediaModal(item.item, item.project);
       }
     });
@@ -13960,7 +15210,7 @@ class EntregaApp {
       }
     });
 
-    // Action 2.1: Copiar Link (Apenas itens compartilháveis)
+    // Action 2.1: Criar / Copiar Link (Apenas itens compartilháveis)
     const btnCopyLink = document.getElementById('ctxBtnCopyLink');
     btnCopyLink?.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -13969,26 +15219,30 @@ class EntregaApp {
       if (!item) return;
 
       const shareInfo = this.getItemShareLink(item);
-      if (shareInfo && shareInfo.url) {
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(shareInfo.url);
-          } else {
-            const textarea = document.createElement('textarea');
-            textarea.value = shareInfo.url;
-            textarea.style.position = 'fixed';
-            textarea.style.opacity = '0';
-            document.body.appendChild(textarea);
-            textarea.select();
-            document.execCommand('copy');
-            document.body.removeChild(textarea);
-          }
-          window.showToast(`Link copiado: .../${shareInfo.code}`);
-        } catch (err) {
-          console.error('Falha ao copiar link:', err);
-          window.showToast('Erro ao copiar link', 'error');
-        }
+      if (!shareInfo) return;
+      if (shareInfo.needsCreate && shareInfo.driveId) {
+        await this.handleCreateOrCopyClientLink({
+          accountId: shareInfo.accountId || 'primary-google',
+          driveId: shareInfo.driveId,
+          itemType: shareInfo.itemType || 'folder',
+          name: shareInfo.title || item.title || 'Entrega'
+        });
+        return;
       }
+      if (shareInfo.url) {
+        await this.copyTextToClipboardSafe(shareInfo.url);
+        window.showToast(`Link copiado: .../${shareInfo.code}`);
+      }
+    });
+
+    // Action 2.15: Remover da Categoria
+    const btnRemoveFromCat = document.getElementById('ctxBtnRemoveFromCategory');
+    btnRemoveFromCat?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const item = this.activeUniversalContextItem;
+      this.closeUniversalContextMenu();
+      if (!item || !item.parentCategoryId || !item.categoryItemKey) return;
+      await this.removeItemFromCategory(item.parentCategoryId, item.categoryItemKey, item.title);
     });
 
     // Action 3: Renomear (Afeta Google Drive, exibe aviso claro)
@@ -14206,11 +15460,21 @@ class EntregaApp {
       }
     }
 
-    // Copiar Link: Visível apenas se liberado pelo autor (getItemShareLink valida se está permitido)
+    // Criar / Copiar Link: Visível se liberado pelo autor ou se autor puder criar link
     const btnCopyLink = document.getElementById('ctxBtnCopyLink');
+    const txtCopyLink = document.getElementById('ctxBtnCopyLinkText');
     if (btnCopyLink) {
       const shareInfo = this.getItemShareLink(ctxItem);
       btnCopyLink.style.display = shareInfo ? 'flex' : 'none';
+      if (txtCopyLink && shareInfo) {
+        txtCopyLink.textContent = shareInfo.needsCreate ? 'Criar Link' : 'Copiar Link';
+      }
+    }
+
+    // Remover da Categoria: visível apenas quando clicado com botão direito sobre um item dentro de uma Categoria
+    const btnRemoveFromCat = document.getElementById('ctxBtnRemoveFromCategory');
+    if (btnRemoveFromCat) {
+      btnRemoveFromCat.style.display = (isAuthor && ctxItem.parentCategoryId && ctxItem.categoryItemKey) ? 'flex' : 'none';
     }
 
     // Renomear (exclusivo do Autor):
@@ -14527,7 +15791,16 @@ class EntregaApp {
       }
 
       try {
-        if (ctxItem.type === 'project') {
+        if (ctxItem.project && ctxItem.project._isLiveCloud && (ctxItem.type === 'folder' || ctxItem.type === 'file')) {
+          const accId = ctxItem.accountId || ctxItem.project.accountId || 'primary-google';
+          const driveId = ctxItem.driveId || (ctxItem.type === 'file' ? ctxItem.item.driveFileId : ctxItem.item.id);
+          await window.API.renameLiveItem(accId, driveId, newName);
+          if (ctxItem.item) {
+            ctxItem.item.name = newName;
+            ctxItem.item.title = newName;
+            ctxItem.item.fileName = newName;
+          }
+        } else if (ctxItem.type === 'project') {
           await window.API.updateProject(ctxItem.id, { name: newName });
           ctxItem.item.name = newName;
         } else if (ctxItem.type === 'folder') {
@@ -14660,7 +15933,16 @@ class EntregaApp {
       }
 
       try {
-        if (ctxItem.type === 'project') {
+        if (ctxItem.project && ctxItem.project._isLiveCloud && (ctxItem.type === 'folder' || ctxItem.type === 'file')) {
+          const accId = ctxItem.accountId || ctxItem.project.accountId || 'primary-google';
+          const driveId = ctxItem.driveId || (ctxItem.type === 'file' ? ctxItem.item.driveFileId : ctxItem.item.id);
+          await window.API.deleteLiveItem(accId, driveId);
+          if (this.selectedProject && this.selectedProject._isLiveCloud) {
+            this.selectedProject.folders = (this.selectedProject.folders || []).filter(f => f.id !== driveId);
+            this.selectedProject.videos = (this.selectedProject.videos || []).filter(v => v.driveFileId !== driveId && v.id !== ctxItem.id);
+          }
+          this.sidebarTreeCache.clear();
+        } else if (ctxItem.type === 'project') {
           await window.API.deleteProject(ctxItem.id, true);
         } else if (ctxItem.type === 'folder') {
           await window.API.deleteFolder(ctxItem.projectId, ctxItem.id, true);
@@ -14884,7 +16166,9 @@ class EntregaApp {
           submitBtn.disabled = true;
           submitBtn.textContent = 'Conectando...';
         }
-        await API.addAccount({ provider, name, email, credential });
+        await API.addAccount({ provider, name, email, token: credential });
+        await this.fetchData();
+        this.renderSidebar();
         window.showToast(`Conta "${name}" conectada com sucesso!`);
         document.getElementById('modalConnectAccount')?.classList.remove('open');
         this.openManageAccountsModal();

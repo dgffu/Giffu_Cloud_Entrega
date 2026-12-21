@@ -128,19 +128,32 @@ async function revokeToken(token) {
 const userRefreshLocks = new Map();
 let globalRefreshing = null;
 
+function makeAccountContext(userDb, accountId = null) {
+  if (!accountId || accountId === 'primary-google') return userDb;
+  return { __isAccountCtx: true, userDb, userId: (userDb && userDb.user && userDb.user.id) || null, accountId };
+}
+
 async function getDriveAccessToken(userContext) {
   const now = Date.now();
+  let explicitAccountId = null;
+
+  if (userContext && typeof userContext === 'object' && userContext.__isAccountCtx) {
+    explicitAccountId = userContext.accountId || null;
+    userContext = userContext.userDb || userContext.userId;
+  }
 
   // Fast-path em memória RAM (evita leitura/parse de banco a cada chunk de vídeo)
   if (typeof userContext === 'string' && userContext) {
-    const cached = tokenRamCache.get(userContext);
+    const cacheKey = explicitAccountId ? `${userContext}:${explicitAccountId}` : userContext;
+    const cached = tokenRamCache.get(cacheKey);
     if (cached && cached.access_token && cached.expiry_date - 60000 > now) {
       return cached.access_token;
     }
   } else if (userContext && typeof userContext === 'object') {
     const uid = (userContext.user && userContext.user.id) || null;
     if (uid) {
-      const cached = tokenRamCache.get(uid);
+      const cacheKey = explicitAccountId ? `${uid}:${explicitAccountId}` : uid;
+      const cached = tokenRamCache.get(cacheKey);
       if (cached && cached.access_token && cached.expiry_date - 60000 > now) {
         return cached.access_token;
       }
@@ -157,14 +170,83 @@ async function getDriveAccessToken(userContext) {
   let userId = null;
 
   if (typeof userContext === 'function') {
-    userDb = userContext();
-    userId = (userDb && userDb.user && userDb.user.id) || null;
+    const fnRes = userContext();
+    if (fnRes && typeof fnRes === 'object' && fnRes.__isAccountCtx) {
+      explicitAccountId = fnRes.accountId || explicitAccountId;
+      userDb = fnRes.userDb || null;
+      userId = fnRes.userId || (userDb && userDb.user && userDb.user.id) || null;
+    } else {
+      userDb = fnRes;
+      userId = (userDb && userDb.user && userDb.user.id) || null;
+    }
   } else if (typeof userContext === 'string') {
     userId = userContext;
     userDb = storage.getUserDb(userId);
   } else if (userContext && typeof userContext === 'object') {
     userDb = userContext;
     userId = (userDb.user && userDb.user.id) || null;
+  }
+
+  // Suporte a conta Google adicional conectada via OAuth (AirExplorer multi-contas)
+  if (explicitAccountId && explicitAccountId !== 'primary-google' && userDb) {
+    const accounts = Array.isArray(userDb.connectedAccounts) ? userDb.connectedAccounts : [];
+    const matchedAcc = accounts.find(a => a.id === explicitAccountId && a.provider === 'google');
+    if (matchedAcc && matchedAcc.driveTokens && matchedAcc.driveTokens.refresh_token) {
+      const tokens = matchedAcc.driveTokens;
+      const cacheKey = userId ? `${userId}:${explicitAccountId}` : explicitAccountId;
+
+      if (tokens.access_token && tokens.expiry_date && tokens.expiry_date - 60 * 1000 > now) {
+        tokenRamCache.set(cacheKey, { access_token: tokens.access_token, expiry_date: tokens.expiry_date });
+        return tokens.access_token;
+      }
+
+      const lockKey = cacheKey;
+      if (!userRefreshLocks.has(lockKey)) {
+        const refreshPromise = (async () => {
+          const cfg = getOAuthConfig(() => userDb);
+          if (!cfg.configured) {
+            const err = new Error('Credenciais OAuth do Google não configuradas.');
+            err.code = 'OAUTH_NOT_CONFIGURED';
+            throw err;
+          }
+          const res = await postForm('https://oauth2.googleapis.com/token', {
+            client_id: cfg.clientId,
+            client_secret: cfg.clientSecret,
+            refresh_token: tokens.refresh_token,
+            grant_type: 'refresh_token'
+          });
+          if (res.status !== 200 || !res.json || !res.json.access_token) {
+            if (res.json && res.json.error === 'invalid_grant') {
+              matchedAcc.status = 'disconnected';
+              matchedAcc.driveTokens = null;
+              tokenRamCache.delete(cacheKey);
+              if (userId) storage.saveUserDb(userId, userDb);
+              const err = new Error(`O acesso da conta Google (${matchedAcc.email || matchedAcc.name}) foi revogado. Reconecte a conta.`);
+              err.code = 'DRIVE_NOT_CONNECTED';
+              throw err;
+            }
+            throw new Error('Não foi possível renovar o acesso desta conta do Google Drive.');
+          }
+          const updatedTokens = {
+            ...tokens,
+            access_token: res.json.access_token,
+            expiry_date: Date.now() + (Number(res.json.expires_in) || 3600) * 1000
+          };
+          matchedAcc.driveTokens = updatedTokens;
+          matchedAcc.status = 'connected';
+          tokenRamCache.set(cacheKey, { access_token: updatedTokens.access_token, expiry_date: updatedTokens.expiry_date });
+          if (userId) storage.saveUserDb(userId, userDb);
+          return updatedTokens.access_token;
+        })().finally(() => {
+          userRefreshLocks.delete(lockKey);
+        });
+        userRefreshLocks.set(lockKey, refreshPromise);
+      }
+      return userRefreshLocks.get(lockKey);
+    }
+    const err = new Error('Esta conta Google adicional precisa ser conectada via OAuth. Reconecte em + Conta.');
+    err.code = 'DRIVE_NOT_CONNECTED';
+    throw err;
   }
 
   // Se tivermos um usuário com driveTokens próprio
@@ -296,6 +378,7 @@ module.exports = {
   writeTokens,
   clearTokens,
   revokeToken,
+  makeAccountContext,
   getDriveAccessToken
 };
 

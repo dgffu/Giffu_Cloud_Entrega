@@ -10999,4 +10999,267 @@ body[data-client-custom-theme="light"] .mosaic-hero-fade-overlay {
   }
 }
 
+/* ==========================================================================
+   AirExplorer Direct Cloud Account Tree, Streaming & Criar/Copiar Link UI
+   ========================================================================== */
+
+.sidebar-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.sidebar-accounts-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 4px;
+}
+
+.cloud-account-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background var(--transition-fast), color var(--transition-fast);
+  user-select: none;
+}
+
+.cloud-account-header:hover {
+  background: var(--bg-hover);
+}
+
+.cloud-account-header.active {
+  background: var(--brand-orange-subtle);
+  color: var(--brand-orange);
+}
+
+.cloud-account-provider-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.cloud-account-provider-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cloud-account-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cloud-tree-arrow {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  border-radius: 3px;
+}
+
+.cloud-tree-arrow:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.cloud-tree-arrow .tree-caret {
+  font-size: 9px;
+  line-height: 1;
+}
+
+.cloud-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cloud-tree-folder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  transition: background var(--transition-fast), color var(--transition-fast);
+  user-select: none;
+}
+
+.cloud-tree-folder:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.cloud-tree-folder.active {
+  background: var(--brand-orange-subtle);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.cloud-tree-folder.is-dragging {
+  opacity: 0.45;
+}
+
+.cloud-linked-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand-orange);
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.cloud-tree-status {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 4px 8px;
+  font-style: italic;
+}
+
+.cloud-tree-status.is-error {
+  color: #ef4444;
+}
+
+/* Botões "Criar Link" e "Copiar Link" no modo autor */
+.btn-create-client-link,
+.btn-copy-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px !important;
+  width: auto !important;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all var(--transition-fast);
+}
+
+.btn-create-client-link {
+  background: var(--brand-orange);
+  color: #fff;
+  border: 1px solid var(--brand-orange);
+}
+
+.btn-create-client-link:hover {
+  filter: brightness(1.08);
+}
+
+.btn-create-client-link:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.btn-copy-link-pill {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-medium);
+}
+
+.btn-copy-link-pill:hover {
+  border-color: var(--brand-orange);
+  color: var(--brand-orange);
+}
+
+.btn-link-spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: giffu-spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes giffu-spin {
+  to { transform: rotate(360deg); }
+}
+
+.live-cloud-streaming-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.subfolder-copy-btn.is-create-link-btn,
+.subfolder-copy-btn.has-client-link {
+  width: auto;
+  padding: 4px 9px;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+}
+
+.subfolder-copy-btn.is-create-link-btn {
+  background: rgba(255, 84, 0, 0.12);
+  color: var(--brand-orange);
+  border: 1px solid rgba(255, 84, 0, 0.35);
+}
+
+.subfolder-copy-btn.is-create-link-btn:hover {
+  background: var(--brand-orange);
+  color: #fff;
+}
+
+.subfolder-copy-btn.has-client-link {
+  border: 1px solid var(--border-subtle);
+}
+
+.subfolder-link-text {
+  white-space: nowrap;
+}
+
+.btn-folder-copy.btn-create-link-inline {
+  width: auto !important;
+  padding: 0 10px !important;
+  background: rgba(255, 84, 0, 0.12) !important;
+  color: var(--brand-orange) !important;
+  border: 1px solid rgba(255, 84, 0, 0.35) !important;
+}
+
+.btn-folder-copy.has-client-link {
+  width: auto !important;
+  padding: 0 10px !important;
+}
+
+
 

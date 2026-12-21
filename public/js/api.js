@@ -560,6 +560,168 @@ const API = {
       throw new Error(err.error || 'Erro ao desconectar conta');
     }
     return await res.json();
+  },
+
+  // Streaming Cloud Directory Browser (AirExplorer-style NDJSON streaming)
+  async streamAccountFolder(accountId, folderId = 'root', section = 'my_drive', onEvent = null, signal = null) {
+    const params = new URLSearchParams();
+    if (folderId) params.set('folderId', folderId);
+    if (section) params.set('section', section);
+    const url = `/api/cloud/accounts/${encodeURIComponent(accountId || 'primary-google')}/stream-list?${params.toString()}`;
+    const res = await fetch(url, { credentials: 'same-origin', signal });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Erro ao carregar diretórios da conta');
+    }
+
+    const reader = res.body && res.body.getReader ? res.body.getReader() : null;
+    if (!reader) {
+      const text = await res.text();
+      const lines = text.split('\n').filter(Boolean);
+      for (const line of lines) {
+        try {
+          const ev = JSON.parse(line);
+          if (onEvent) onEvent(ev);
+        } catch (_) {}
+      }
+      return;
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const ev = JSON.parse(trimmed);
+          if (onEvent) onEvent(ev);
+        } catch (_) {}
+      }
+    }
+    if (buffer.trim()) {
+      try {
+        const ev = JSON.parse(buffer.trim());
+        if (onEvent) onEvent(ev);
+      } catch (_) {}
+    }
+  },
+
+  async searchAccountFolder(accountId, q, folderId = null) {
+    const params = new URLSearchParams({ q: String(q || '') });
+    if (folderId && folderId !== 'root') params.set('folderId', folderId);
+    const res = await fetch(`/api/cloud/accounts/${encodeURIComponent(accountId || 'primary-google')}/search?${params.toString()}`, {
+      credentials: 'same-origin'
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Erro na busca em nuvem');
+    }
+    return await res.json();
+  },
+
+  async createClientLink({ accountId = 'primary-google', driveId, itemType = 'folder', name = '', category = null }) {
+    const res = await fetch('/api/cloud/create-link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId, driveId, itemType, name, category })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Erro ao criar link do cliente');
+    }
+    return await res.json();
+  },
+
+  async addCategoryItem(categoryId, itemData) {
+    const res = await fetch(`/api/categories/${encodeURIComponent(categoryId)}/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(itemData)
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Erro ao adicionar item à categoria');
+    }
+    return await res.json();
+  },
+
+  async removeCategoryItem(categoryId, itemKey) {
+    const res = await fetch(`/api/categories/${encodeURIComponent(categoryId)}/items/${encodeURIComponent(itemKey)}`, {
+      method: 'DELETE'
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Erro ao remover item da categoria');
+    }
+    return await res.json();
+  },
+
+  async createLiveFolder(accountId, parentFolderId, name) {
+    const res = await fetch(`/api/cloud/accounts/${encodeURIComponent(accountId || 'primary-google')}/folders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parentFolderId: parentFolderId || 'root', name })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Erro ao criar pasta');
+    }
+    return await res.json();
+  },
+
+  uploadLiveFiles(accountId, folderId, files, onProgress = null) {
+    return new Promise((resolve, reject) => {
+      const formData = new FormData();
+      if (folderId) formData.append('folderId', folderId);
+      for (const file of files) {
+        formData.append('files', file);
+      }
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/cloud/accounts/${encodeURIComponent(accountId || 'primary-google')}/upload`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && typeof onProgress === 'function') {
+          onProgress(Math.round((e.loaded / e.total) * 100), e.loaded, e.total);
+        }
+      };
+      xhr.onload = () => {
+        let json = null;
+        try { json = JSON.parse(xhr.responseText); } catch (_) {}
+        if (xhr.status >= 200 && xhr.status < 300) resolve(json);
+        else reject(new Error((json && json.error) || `Erro no upload (status ${xhr.status})`));
+      };
+      xhr.onerror = () => reject(new Error('Erro de conexão ao enviar arquivo'));
+      xhr.send(formData);
+    });
+  },
+
+  async renameLiveItem(accountId, driveId, name) {
+    const res = await fetch(`/api/cloud/accounts/${encodeURIComponent(accountId || 'primary-google')}/items/${encodeURIComponent(driveId)}/rename`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Erro ao renomear item');
+    }
+    return await res.json();
+  },
+
+  async deleteLiveItem(accountId, driveId) {
+    const res = await fetch(`/api/cloud/accounts/${encodeURIComponent(accountId || 'primary-google')}/items/${encodeURIComponent(driveId)}`, {
+      method: 'DELETE'
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Erro ao excluir item');
+    }
+    return await res.json();
   }
 };
 

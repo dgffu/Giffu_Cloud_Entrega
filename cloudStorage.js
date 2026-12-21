@@ -204,11 +204,17 @@ async function mirrorProject(project, userDb, classifyResolution) {
   // 1. Google Drive with specific or additional account
   if (provider === 'google') {
     const driveApi = require('./drive');
-    const matchedAccount = findAccountForProvider(userDb, 'google');
-    const effectiveUser = matchedAccount && matchedAccount.driveTokens
-      ? { ...userDb, driveTokens: matchedAccount.driveTokens }
-      : userDb;
-    const r = await driveApi.mirrorFolder(effectiveUser, project.driveLink, classifyResolution);
+    const google = require('./google');
+    let effectiveCtx = userDb;
+    if (project.accountId && project.accountId !== 'primary-google') {
+      effectiveCtx = google.makeAccountContext(userDb, project.accountId);
+    } else {
+      const matchedAccount = findAccountForProvider(userDb, 'google');
+      if (matchedAccount && matchedAccount.driveTokens && !(userDb.driveTokens && userDb.driveTokens.refresh_token)) {
+        effectiveCtx = google.makeAccountContext(userDb, matchedAccount.id);
+      }
+    }
+    const r = await driveApi.mirrorFolder(effectiveCtx, project.driveLink, classifyResolution);
     project.driveFolderId = r.folderId;
     project.driveFolderName = r.folderName;
     project.cloudProvider = 'google';
@@ -950,6 +956,192 @@ async function uploadCommentImageToCloud(userDb, project, localFilePath, origina
   return await uploadFileToCloud(userDb, project, null, localFilePath, originalFileName, mimeType);
 }
 
+// =============================================================================
+// Direct Account Streaming Directory Browser (AirExplorer-style)
+// =============================================================================
+
+async function streamListAccountFolder(userDb, account, folderId = 'root', options = {}, onChunk = null) {
+  const provider = (account && account.provider) || 'google';
+  const accountId = (account && account.id) || 'primary-google';
+
+  if (provider === 'google') {
+    const driveApi = require('./drive');
+    const google = require('./google');
+    const ctx = google.makeAccountContext(userDb, accountId);
+    return await driveApi.streamListChildren(ctx, folderId, { ...options, accountId }, onChunk);
+  }
+
+  if (provider === 'dropbox') {
+    if (!account || !account.token) {
+      throw new Error('Conecte um token de acesso do Dropbox nesta conta para navegar nos diretórios.');
+    }
+    const targetPath = (!folderId || folderId === 'root') ? '' : folderId;
+    let url = 'https://api.dropboxapi.com/2/files/list_folder';
+    let body = { path: targetPath, recursive: false, include_media_info: true, limit: 150 };
+    let hasMore = false;
+    let cursor = null;
+    let page = 0;
+    const allFolders = [];
+    const allItems = [];
+
+    do {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${account.token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body)
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error((json && json.error_summary) || 'Não foi possível listar pastas do Dropbox.');
+      }
+      const chunkFolders = [];
+      const chunkItems = [];
+      for (const entry of (json.entries || [])) {
+        if (entry['.tag'] === 'folder') {
+          chunkFolders.push({
+            id: entry.path_lower || entry.id,
+            name: entry.name,
+            parentId: folderId || 'root',
+            path: entry.path_display || entry.name,
+            accountId,
+            cloudProvider: 'dropbox'
+          });
+        } else if (entry['.tag'] === 'file') {
+          const type = classifyMediaType(entry.name);
+          chunkItems.push({
+            id: `file-dbx-${entry.id || Buffer.from(entry.path_lower || entry.name).toString('base64').slice(0, 18)}`,
+            type,
+            title: entry.name.replace(/\.[^.]+$/, '') || entry.name,
+            fileName: entry.name,
+            mimeType: normalizeMimeType(entry.name),
+            size: formatSize(entry.size),
+            sizeBytes: Number(entry.size) || 0,
+            driveFolderId: folderId || 'root',
+            driveFileId: entry.path_lower || entry.id,
+            accountId,
+            cloudProvider: 'dropbox',
+            cloudPath: entry.path_lower || entry.path_display,
+            url: `/api/stream/cloud?provider=dropbox&fileId=${encodeURIComponent(entry.path_lower || entry.id)}&accountId=${encodeURIComponent(accountId)}&name=${encodeURIComponent(entry.name)}`
+          });
+        }
+      }
+      allFolders.push(...chunkFolders);
+      allItems.push(...chunkItems);
+      page++;
+      hasMore = Boolean(json.has_more);
+      cursor = json.cursor;
+      if (onChunk) {
+        await onChunk({ folders: chunkFolders, items: chunkItems, page, hasMore });
+      }
+      if (hasMore && cursor) {
+        url = 'https://api.dropboxapi.com/2/files/list_folder/continue';
+        body = { cursor };
+      }
+    } while (hasMore && page < 30);
+
+    return { folders: allFolders, items: allItems, totalFolders: allFolders.length, totalItems: allItems.length };
+  }
+
+  if (provider === 'onedrive') {
+    if (!account || !account.token) {
+      throw new Error('Conecte um token de acesso do OneDrive nesta conta para navegar nos diretórios.');
+    }
+    const endpoint = (!folderId || folderId === 'root')
+      ? 'https://graph.microsoft.com/v1.0/me/drive/root/children?$top=150'
+      : `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(folderId)}/children?$top=150`;
+    let nextUrl = endpoint;
+    let page = 0;
+    const allFolders = [];
+    const allItems = [];
+    while (nextUrl && page < 25) {
+      const res = await fetch(nextUrl, { headers: { Authorization: `Bearer ${account.token}` } });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error((json && json.error && json.error.message) || 'Erro ao listar pastas do OneDrive.');
+      const chunkFolders = [];
+      const chunkItems = [];
+      for (const entry of (json.value || [])) {
+        if (entry.folder) {
+          chunkFolders.push({
+            id: entry.id,
+            name: entry.name,
+            parentId: folderId || 'root',
+            path: entry.name,
+            accountId,
+            cloudProvider: 'onedrive'
+          });
+        } else if (entry.file) {
+          const type = classifyMediaType(entry.name, entry.file.mimeType);
+          chunkItems.push({
+            id: `file-od-${entry.id}`,
+            type,
+            title: entry.name.replace(/\.[^.]+$/, '') || entry.name,
+            fileName: entry.name,
+            mimeType: normalizeMimeType(entry.name, entry.file.mimeType),
+            size: formatSize(entry.size),
+            sizeBytes: Number(entry.size) || 0,
+            driveFolderId: folderId || 'root',
+            driveFileId: entry.id,
+            accountId,
+            cloudProvider: 'onedrive',
+            directDownloadUrl: entry['@microsoft.graph.downloadUrl'] || null,
+            url: `/api/stream/cloud?provider=onedrive&fileId=${encodeURIComponent(entry.id)}&accountId=${encodeURIComponent(accountId)}&name=${encodeURIComponent(entry.name)}`
+          });
+        }
+      }
+      allFolders.push(...chunkFolders);
+      allItems.push(...chunkItems);
+      page++;
+      nextUrl = json['@odata.nextLink'] || null;
+      if (onChunk) {
+        await onChunk({ folders: chunkFolders, items: chunkItems, page, hasMore: Boolean(nextUrl) });
+      }
+    }
+    return { folders: allFolders, items: allItems, totalFolders: allFolders.length, totalItems: allItems.length };
+  }
+
+  if (provider === 'box') {
+    if (!account || !account.token) {
+      throw new Error('Conecte um token de acesso do Box nesta conta para navegar nos diretórios.');
+    }
+    const boxFolderId = (!folderId || folderId === 'root') ? '0' : folderId;
+    const res = await fetch(`https://api.box.com/2.0/folders/${encodeURIComponent(boxFolderId)}/items?limit=200&fields=id,name,size,type`, {
+      headers: { Authorization: `Bearer ${account.token}` }
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((json && json.message) || 'Erro ao listar pastas do Box.');
+    const chunkFolders = [];
+    const chunkItems = [];
+    for (const entry of (json.entries || [])) {
+      if (entry.type === 'folder') {
+        chunkFolders.push({ id: entry.id, name: entry.name, parentId: folderId || 'root', path: entry.name, accountId, cloudProvider: 'box' });
+      } else if (entry.type === 'file') {
+        const type = classifyMediaType(entry.name);
+        chunkItems.push({
+          id: `file-box-${entry.id}`,
+          type,
+          title: entry.name.replace(/\.[^.]+$/, '') || entry.name,
+          fileName: entry.name,
+          mimeType: normalizeMimeType(entry.name),
+          size: formatSize(entry.size),
+          sizeBytes: Number(entry.size) || 0,
+          driveFolderId: folderId || 'root',
+          driveFileId: entry.id,
+          accountId,
+          cloudProvider: 'box',
+          url: `/api/stream/cloud?provider=box&fileId=${encodeURIComponent(entry.id)}&accountId=${encodeURIComponent(accountId)}&name=${encodeURIComponent(entry.name)}`
+        });
+      }
+    }
+    if (onChunk) await onChunk({ folders: chunkFolders, items: chunkItems, page: 1, hasMore: false });
+    return { folders: chunkFolders, items: chunkItems, totalFolders: chunkFolders.length, totalItems: chunkItems.length };
+  }
+
+  throw new Error(`Navegação direta em nuvem ainda não disponível para ${getProviderLabel(provider)}.`);
+}
+
 module.exports = {
   detectProvider,
   isLinkAFile,
@@ -962,6 +1154,7 @@ module.exports = {
   addConnectedAccount,
   removeConnectedAccount,
   mirrorProject,
+  streamListAccountFolder,
   streamCloudFile,
   uploadFileToCloud,
   uploadCommentImageToCloud

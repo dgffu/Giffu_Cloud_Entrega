@@ -138,7 +138,7 @@
       <aside class="author-sidebar" id="authorSidebar">
         <div class="sidebar-top-section">
           <div class="sidebar-header">
-            <span class="sidebar-title">Diretórios</span>
+            <span class="sidebar-title">Contas</span>
             <div class="sidebar-header-actions" style="display: flex; align-items: center; gap: 6px;">
               <button class="btn-sidebar-icon" id="btnEditCategories" title="Editar Categorias" aria-label="Editar Categorias">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
@@ -148,22 +148,13 @@
               <div class="sidebar-add-wrapper" id="sidebarAddWrapper">
                 <button class="btn-add-dir" id="btnAddMenuToggle" title="Adicionar">+</button>
                 <div class="sidebar-add-menu" id="sidebarAddMenu">
-                  <button type="button" class="sidebar-add-menu-item" id="btnAddDirectoryAction">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
-                    <span>+ Diretório</span>
+                  <button type="button" class="sidebar-add-menu-item" id="btnAddAccountAction">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
+                    <span>+ Conta</span>
                   </button>
                   <button type="button" class="sidebar-add-menu-item" id="btnAddCategoryAction">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M21.41 11.58l-9-9C12.05 2.22 11.55 2 11 2H4c-1.1 0-2 .9-2 2v7c0 .55.22 1.05.59 1.42l9 9c.36.36.86.58 1.41.58.55 0 1.05-.22 1.41-.59l7-7c.37-.36.59-.86.59-1.41 0-.55-.23-1.06-.59-1.42zM5.5 7C4.67 7 4 6.33 4 5.5S4.67 4 5.5 4 7 4.67 7 5.5 6.33 7 5.5 7z"/></svg>
                     <span>+ Categoria</span>
-                  </button>
-                  <button type="button" class="sidebar-add-menu-item" id="btnAddDivisionAction">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M19 4h-4V2H9v2H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V8h14v12z"/></svg>
-                    <span>+ Divisão</span>
-                  </button>
-                  <div class="sidebar-add-menu-divider"></div>
-                  <button type="button" class="sidebar-add-menu-item" id="btnAddAccountAction">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
-                    <span>+ Conta</span>
                   </button>
                 </div>
               </div>
@@ -443,13 +434,13 @@
 
             <div class="form-group">
               <label class="form-label">Categoria</label>
-              <select id="editProjCategory" class="form-input" required>
+              <select id="editProjCategory" class="form-input">
               </select>
             </div>
 
-            <div class="form-group">
+            <div class="form-group" style="display: none;">
               <label class="form-label">Divisão</label>
-              <select id="editProjDivision" class="form-input" required>
+              <select id="editProjDivision" class="form-input">
               </select>
             </div>
 
@@ -1358,14 +1349,26 @@
         </div>
       </button>
 
-      <!-- 2.1 COPIAR LINK (Itens que podem compartilhar o link) -->
+      <!-- 2.1 CRIAR / COPIAR LINK (Itens que podem compartilhar o link) -->
       <button type="button" class="ctx-item" id="ctxBtnCopyLink" role="menuitem" style="display: none;">
         <div class="ctx-item-left">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
             <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
           </svg>
-          <span>Copiar Link</span>
+          <span id="ctxBtnCopyLinkText">Copiar Link</span>
+        </div>
+      </button>
+
+      <!-- 2.15 REMOVER DA CATEGORIA (Apenas itens exibidos dentro de uma Categoria) -->
+      <button type="button" class="ctx-item" id="ctxBtnRemoveFromCategory" role="menuitem" style="display: none;">
+        <div class="ctx-item-left">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+            <line x1="7" y1="7" x2="7.01" y2="7"></line>
+            <line x1="15" y1="9" x2="21" y2="3"></line>
+          </svg>
+          <span>Remover da Categoria</span>
         </div>
       </button>
 

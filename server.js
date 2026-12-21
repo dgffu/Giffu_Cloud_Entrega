@@ -664,6 +664,24 @@ app.get('/api/data', (req, res) => {
     const safeAuthorDb = { ...userDb };
     delete safeAuthorDb.driveTokens;
     delete safeAuthorDb.cloudVaultFileId;
+    safeAuthorDb.primaryAccount = {
+      id: 'primary-google',
+      provider: 'google',
+      name: (userDb.user && userDb.user.name) || 'Google Drive',
+      email: (userDb.user && userDb.user.email) || '',
+      avatar: (userDb.user && userDb.user.avatar) || '',
+      isPrimary: true,
+      status: Boolean(userDb.driveTokens && userDb.driveTokens.refresh_token) ? 'connected' : 'disconnected'
+    };
+    safeAuthorDb.connectedAccounts = cloudStorage.getConnectedAccounts(userDb).map(acc => ({
+      id: acc.id,
+      provider: acc.provider,
+      name: acc.name,
+      email: acc.email || '',
+      avatar: acc.avatar || '',
+      status: acc.status || 'connected',
+      connectedAt: acc.connectedAt || acc.createdAt || null
+    }));
     return res.json(safeAuthorDb);
   }
 
@@ -689,11 +707,488 @@ app.get('/api/accounts', requireAuthor, (req, res) => {
     isPrimary: true,
     status: Boolean(userDb.driveTokens && userDb.driveTokens.refresh_token) ? 'connected' : 'disconnected'
   };
-  const accounts = cloudStorage.getConnectedAccounts(userDb);
+  const accounts = cloudStorage.getConnectedAccounts(userDb).map(acc => ({
+    id: acc.id,
+    provider: acc.provider,
+    name: acc.name,
+    email: acc.email || '',
+    avatar: acc.avatar || '',
+    status: acc.status || 'connected',
+    connectedAt: acc.connectedAt || acc.createdAt || null
+  }));
   res.json({
     primary: primaryGoogle,
     accounts
   });
+});
+
+// =========================================================================
+// AirExplorer-Style Direct Account Cloud Browser, Streaming & On-Demand Links
+// =========================================================================
+
+function resolveAuthorAccount(userDb, accountId) {
+  const cleanId = String(accountId || 'primary-google').trim() || 'primary-google';
+  if (cleanId === 'primary-google') {
+    return {
+      account: {
+        id: 'primary-google',
+        provider: 'google',
+        name: (userDb.user && userDb.user.name) || 'Google Drive',
+        email: (userDb.user && userDb.user.email) || '',
+        avatar: (userDb.user && userDb.user.avatar) || '',
+        isPrimary: true,
+        status: Boolean(userDb.driveTokens && userDb.driveTokens.refresh_token) ? 'connected' : 'disconnected'
+      },
+      driveCtx: userDb
+    };
+  }
+  const acc = cloudStorage.getAccountById(userDb, cleanId);
+  if (!acc) return null;
+  const driveCtx = acc.provider === 'google' ? google.makeAccountContext(userDb, acc.id) : userDb;
+  return { account: acc, driveCtx };
+}
+
+function buildExistingLinksIndex(userDb) {
+  const byFolderId = new Map();
+  const byFileId = new Map();
+  const projects = Array.isArray(userDb && userDb.projects) ? userDb.projects : [];
+
+  // Processa primeiro projetos ativos, depois arquivados (para que ativos tenham prioridade)
+  const ordered = [
+    ...projects.filter(p => !p.archived),
+    ...projects.filter(p => p.archived)
+  ];
+
+  for (const p of ordered) {
+    const isFileProj = Boolean(p.isFile || p.isIsolatedFile);
+    if (isFileProj) {
+      const vid = (p.videos && p.videos[0]) || null;
+      const fid = (vid && vid.driveFileId) || p.driveFolderId;
+      if (fid && !byFileId.has(fid)) {
+        const code = p.customUrl || p.shortCode || p.slug;
+        byFileId.set(fid, {
+          hasClientLink: true,
+          linkType: 'file',
+          linkedProjectId: p.id,
+          linkedVideoId: vid ? vid.id : null,
+          shortCode: p.shortCode || '',
+          customUrl: p.customUrl || '',
+          code
+        });
+      }
+    } else if (p.driveFolderId && !byFolderId.has(p.driveFolderId)) {
+      const code = p.customUrl || p.shortCode || p.slug;
+      byFolderId.set(p.driveFolderId, {
+        hasClientLink: true,
+        linkType: 'project',
+        linkedProjectId: p.id,
+        linkedFolderId: null,
+        shortCode: p.shortCode || '',
+        customUrl: p.customUrl || '',
+        code
+      });
+    }
+
+    for (const fol of (p.folders || [])) {
+      if (fol.id && !byFolderId.has(fol.id)) {
+        const code = fol.customUrl || fol.shortCode || fol.id;
+        byFolderId.set(fol.id, {
+          hasClientLink: true,
+          linkType: 'folder',
+          linkedProjectId: p.id,
+          linkedFolderId: fol.id,
+          shortCode: fol.shortCode || '',
+          customUrl: fol.customUrl || '',
+          code
+        });
+      }
+    }
+
+    for (const vid of (p.videos || [])) {
+      if (vid.driveFileId && !byFileId.has(vid.driveFileId)) {
+        const code = vid.shortCode || vid.id;
+        byFileId.set(vid.driveFileId, {
+          hasClientLink: true,
+          linkType: 'file',
+          linkedProjectId: p.id,
+          linkedVideoId: vid.id,
+          shortCode: vid.shortCode || '',
+          customUrl: '',
+          code
+        });
+      }
+    }
+  }
+
+  return { byFolderId, byFileId };
+}
+
+function findExistingLinkForDriveId(userDb, driveId) {
+  if (!driveId || !userDb) return null;
+  const idx = buildExistingLinksIndex(userDb);
+  return idx.byFolderId.get(driveId) || idx.byFileId.get(driveId) || null;
+}
+
+// Streaming NDJSON directory listing for any connected cloud account
+app.get('/api/cloud/accounts/:accountId/stream-list', requireAuthor, async (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const resolved = resolveAuthorAccount(userDb, req.params.accountId);
+  if (!resolved) {
+    return res.status(404).json({ error: 'Conta conectada não encontrada.' });
+  }
+
+  const { account, driveCtx } = resolved;
+  const folderId = req.query.folderId ? String(req.query.folderId).trim() : 'root';
+  const section = req.query.section ? String(req.query.section).trim() : 'my_drive';
+
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+  const writeLine = (obj) => {
+    if (!res.writableEnded && !res.destroyed) {
+      res.write(JSON.stringify(obj) + '\n');
+    }
+  };
+
+  try {
+    const linkIdx = buildExistingLinksIndex(userDb);
+    let ancestors = [];
+    let folderMeta = { id: folderId, name: account.email || account.name || 'Google Drive' };
+
+    if (account.provider === 'google' && folderId && folderId !== 'root' && folderId !== 'shared_drives') {
+      try {
+        ancestors = await driveApi.getFolderAncestors(driveCtx, folderId);
+        if (ancestors.length > 0) {
+          folderMeta = ancestors[ancestors.length - 1];
+        }
+      } catch (e) {}
+    }
+
+    const currentExistingLink = (folderId && folderId !== 'root' && folderId !== 'shared_drives')
+      ? (linkIdx.byFolderId.get(folderId) || null)
+      : null;
+
+    writeLine({
+      type: 'meta',
+      accountId: account.id,
+      provider: account.provider,
+      folderId,
+      section,
+      folderMeta,
+      ancestors,
+      existingLink: currentExistingLink
+    });
+
+    const result = await cloudStorage.streamListAccountFolder(
+      userDb,
+      account,
+      folderId,
+      { section, pageSize: 120, classifyResolution, accountId: account.id },
+      async (chunk) => {
+        const enrichedFolders = (chunk.folders || []).map(f => {
+          const link = linkIdx.byFolderId.get(f.id) || null;
+          return link ? { ...f, ...link } : { ...f, hasClientLink: false };
+        });
+        const enrichedItems = (chunk.items || []).map(it => {
+          const link = linkIdx.byFileId.get(it.driveFileId || it.id) || null;
+          return link ? { ...it, ...link } : { ...it, hasClientLink: false };
+        });
+        writeLine({
+          type: 'chunk',
+          folders: enrichedFolders,
+          items: enrichedItems,
+          page: chunk.page,
+          hasMore: chunk.hasMore
+        });
+      }
+    );
+
+    writeLine({
+      type: 'done',
+      totalFolders: result.totalFolders || 0,
+      totalItems: result.totalItems || 0
+    });
+    res.end();
+  } catch (err) {
+    console.error('Erro no stream-list da conta:', err.message);
+    writeLine({ type: 'error', error: err.message || 'Erro ao carregar diretórios da conta.' });
+    res.end();
+  }
+});
+
+// Live search inside a connected cloud account/folder
+app.get('/api/cloud/accounts/:accountId/search', requireAuthor, async (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const resolved = resolveAuthorAccount(userDb, req.params.accountId);
+  if (!resolved) return res.status(404).json({ error: 'Conta conectada não encontrada.' });
+
+  const { account, driveCtx } = resolved;
+  const q = String(req.query.q || '').trim();
+  const folderId = req.query.folderId ? String(req.query.folderId).trim() : null;
+  if (!q) return res.json({ folders: [], items: [] });
+
+  try {
+    const linkIdx = buildExistingLinksIndex(userDb);
+    if (account.provider === 'google') {
+      const result = await driveApi.searchDriveItems(driveCtx, q, {
+        folderId,
+        classifyResolution,
+        accountId: account.id
+      });
+      const folders = (result.folders || []).map(f => {
+        const link = linkIdx.byFolderId.get(f.id) || null;
+        return link ? { ...f, ...link } : { ...f, hasClientLink: false };
+      });
+      const items = (result.items || []).map(it => {
+        const link = linkIdx.byFileId.get(it.driveFileId || it.id) || null;
+        return link ? { ...it, ...link } : { ...it, hasClientLink: false };
+      });
+      return res.json({ folders, items });
+    }
+    res.json({ folders: [], items: [] });
+  } catch (err) {
+    console.error('Erro na busca live da conta:', err.message);
+    res.status(err.status || 500).json({ error: err.message || 'Erro ao buscar na conta.' });
+  }
+});
+
+// On-Demand Client Page Creation ("Criar Link" -> "Copiar Link")
+app.post('/api/cloud/create-link', requireAuthor, async (req, res) => {
+  const { accountId = 'primary-google', driveId, itemType = 'folder', name, category = null } = req.body || {};
+  if (!driveId) {
+    return res.status(400).json({ error: 'ID da pasta ou arquivo é obrigatório.' });
+  }
+
+  const userDb = storage.getUserDb(req.user.id);
+  const resolved = resolveAuthorAccount(userDb, accountId);
+  if (!resolved) {
+    return res.status(404).json({ error: 'Conta conectada não encontrada.' });
+  }
+
+  // 1. Verifica se já existe página de cliente / link para este item (preserva links existentes!)
+  const existingLink = findExistingLinkForDriveId(userDb, driveId);
+  if (existingLink) {
+    const linkedProject = (userDb.projects || []).find(p => p.id === existingLink.linkedProjectId) || null;
+    return res.json({
+      success: true,
+      created: false,
+      project: linkedProject,
+      existingLink,
+      shortCode: existingLink.shortCode,
+      customUrl: existingLink.customUrl || '',
+      code: existingLink.code
+    });
+  }
+
+  const { account, driveCtx } = resolved;
+  const isFile = itemType === 'file';
+  const driveLink = isFile
+    ? `https://drive.google.com/file/d/${driveId}/view`
+    : `https://drive.google.com/drive/folders/${driveId}`;
+
+  const id = 'proj-' + Date.now();
+  const baseName = String(name || 'Entrega').trim();
+  const slug = baseName
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '') + '-' + Math.floor(Math.random() * 1000);
+
+  const newProject = {
+    id,
+    slug,
+    name: baseName,
+    year: new Date().getFullYear().toString(),
+    clientName: baseName,
+    category: category ? String(category).trim() : '',
+    divisionId: null,
+    division: '',
+    driveLink,
+    accountId: account.id,
+    cloudProvider: account.provider || 'google',
+    password: '',
+    allowComments: true,
+    allowShare: true,
+    hideBrandName: true,
+    photoMosaic: true,
+    customTitle: '',
+    customSubtitle: '',
+    customLogoUrl: '',
+    customTheme: 'dark',
+    allowClientViewSwitch: false,
+    showPageHeader: false,
+    customUrl: '',
+    isFile,
+    isIsolatedFile: isFile,
+    videos: [],
+    folders: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+
+  try {
+    if (account.provider === 'google') {
+      const mirrored = await driveApi.mirrorFolder(driveCtx, driveLink, classifyResolution);
+      newProject.driveFolderId = mirrored.folderId;
+      newProject.driveFolderName = mirrored.folderName;
+      newProject.folders = mirrored.folders || [];
+      newProject.videos = mirrored.videos || [];
+      if (mirrored.isFile) {
+        newProject.isFile = true;
+        newProject.isIsolatedFile = true;
+        const fObj = newProject.videos[0] || null;
+        if (fObj) {
+          newProject.fileType = fObj.type || 'file';
+          newProject.fileExt = (fObj.fileName || '').split('.').pop() || '';
+        }
+      }
+      newProject.lastSyncedAt = new Date().toISOString();
+    } else {
+      await cloudStorage.mirrorProject(newProject, userDb, classifyResolution);
+    }
+  } catch (err) {
+    console.error('Erro ao criar página de cliente (espelhar pasta):', err.message);
+    return res.status(err.status || 500).json({ error: err.message || 'Não foi possível criar o link para esta pasta.' });
+  }
+
+  userDb.projects = userDb.projects || [];
+  userDb.projects.unshift(newProject);
+  storage.saveUserDb(req.user.id, userDb);
+
+  const code = newProject.customUrl || newProject.shortCode || newProject.slug;
+  res.status(201).json({
+    success: true,
+    created: true,
+    project: newProject,
+    shortCode: newProject.shortCode,
+    customUrl: newProject.customUrl || '',
+    code
+  });
+});
+
+// Direct Drive operations on live folders (create subfolder, upload, rename, delete)
+app.post('/api/cloud/accounts/:accountId/folders', requireAuthor, async (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const resolved = resolveAuthorAccount(userDb, req.params.accountId);
+  if (!resolved) return res.status(404).json({ error: 'Conta não encontrada.' });
+  const { parentFolderId = 'root', name } = req.body || {};
+  if (!name || !String(name).trim()) return res.status(400).json({ error: 'Nome da pasta é obrigatório.' });
+
+  try {
+    if (resolved.account.provider !== 'google') {
+      return res.status(400).json({ error: 'Criação direta de pastas disponível para contas Google Drive.' });
+    }
+    const created = await driveApi.createSubfolder(resolved.driveCtx, parentFolderId, String(name).trim());
+    res.status(201).json({
+      success: true,
+      folder: {
+        id: created.id,
+        name: created.name,
+        parentId: parentFolderId,
+        path: created.name,
+        accountId: resolved.account.id,
+        hasClientLink: false
+      }
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message || 'Erro ao criar pasta no Drive.' });
+  }
+});
+
+app.post('/api/cloud/accounts/:accountId/upload', requireAuthor, upload.any(), async (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const resolved = resolveAuthorAccount(userDb, req.params.accountId);
+  if (!resolved) {
+    (req.files || []).forEach(f => { try { fs.unlinkSync(f.path); } catch (_) {} });
+    return res.status(404).json({ error: 'Conta não encontrada.' });
+  }
+  const files = req.files || [];
+  if (files.length === 0) return res.status(400).json({ error: 'Nenhum arquivo enviado.' });
+
+  const targetFolderId = (req.body && req.body.folderId && String(req.body.folderId).trim()) || 'root';
+  const uploadedItems = [];
+
+  try {
+    if (resolved.account.provider !== 'google') {
+      throw new Error('Upload direto disponível para contas Google Drive.');
+    }
+    for (const file of files) {
+      const originalName = Buffer.from(file.originalname || 'arquivo', 'latin1').toString('utf8');
+      const uploaded = await driveApi.uploadFileToFolder(
+        resolved.driveCtx,
+        targetFolderId,
+        file.path,
+        originalName,
+        file.mimetype || 'application/octet-stream'
+      );
+      try { fs.unlinkSync(file.path); } catch (_) {}
+      const formatted = driveApi.formatDriveItem(uploaded, targetFolderId, '', classifyResolution);
+      formatted.accountId = resolved.account.id;
+      uploadedItems.push(formatted);
+    }
+    res.json({ success: true, items: uploadedItems });
+  } catch (err) {
+    files.forEach(f => { try { fs.unlinkSync(f.path); } catch (_) {} });
+    res.status(err.status || 500).json({ error: err.message || 'Erro ao enviar arquivos para o Drive.' });
+  }
+});
+
+app.put('/api/cloud/accounts/:accountId/items/:driveId/rename', requireAuthor, async (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const resolved = resolveAuthorAccount(userDb, req.params.accountId);
+  if (!resolved) return res.status(404).json({ error: 'Conta não encontrada.' });
+  const newName = String((req.body && req.body.name) || '').trim();
+  if (!newName) return res.status(400).json({ error: 'Novo nome é obrigatório.' });
+
+  try {
+    if (resolved.account.provider !== 'google') {
+      return res.status(400).json({ error: 'Renomear disponível para contas Google Drive.' });
+    }
+    await driveApi.renameFile(resolved.driveCtx, req.params.driveId, newName);
+    let dbDirty = false;
+    (userDb.categories || []).forEach(cat => {
+      (cat.items || []).forEach(it => {
+        if (it.driveId === req.params.driveId) {
+          it.name = newName;
+          dbDirty = true;
+        }
+      });
+    });
+    if (dbDirty) storage.saveUserDb(req.user.id, userDb);
+    res.json({ success: true, name: newName });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message || 'Erro ao renomear item no Drive.' });
+  }
+});
+
+app.delete('/api/cloud/accounts/:accountId/items/:driveId', requireAuthor, async (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const resolved = resolveAuthorAccount(userDb, req.params.accountId);
+  if (!resolved) return res.status(404).json({ error: 'Conta não encontrada.' });
+
+  try {
+    if (resolved.account.provider !== 'google') {
+      return res.status(400).json({ error: 'Exclusão disponível para contas Google Drive.' });
+    }
+    const ok = await driveApi.deleteDriveFileOrFolder(resolved.driveCtx, req.params.driveId);
+    if (!ok) return res.status(500).json({ error: 'Não foi possível excluir o item no Drive.' });
+
+    let dbDirty = false;
+    (userDb.categories || []).forEach(cat => {
+      if (Array.isArray(cat.items)) {
+        const before = cat.items.length;
+        cat.items = cat.items.filter(it => it.driveId !== req.params.driveId);
+        if (cat.items.length !== before) dbDirty = true;
+      }
+    });
+    if (dbDirty) storage.saveUserDb(req.user.id, userDb);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message || 'Erro ao excluir item no Drive.' });
+  }
 });
 
 app.post('/api/accounts', requireAuthor, (req, res) => {
@@ -1972,6 +2467,112 @@ app.delete('/api/categories/:id', requireAuthor, (req, res) => {
   userDb.categories.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' }));
   storage.saveUserDb(req.user.id, userDb);
   res.json({ success: true, removedName, archivedCount, categories: userDb.categories });
+});
+
+// 3.4.1 Adicionar pasta ou arquivo específico a uma Categoria (comportamento de favoritos/atalhos)
+app.post('/api/categories/:id/items', requireAuthor, (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const catId = req.params.id;
+  const cat = (userDb.categories || []).find(
+    c => c.id === catId || (c.name && c.name.toLowerCase() === String(catId || '').toLowerCase())
+  );
+  if (!cat) return res.status(404).json({ error: 'Categoria não encontrada.' });
+
+  const {
+    accountId = 'primary-google',
+    provider = 'google',
+    driveId,
+    itemType = 'folder',
+    name,
+    mimeType = '',
+    fileType = 'folder',
+    projectId = null,
+    moveFromCategoryId = null
+  } = req.body || {};
+
+  if (!driveId && !projectId) {
+    return res.status(400).json({ error: 'Pasta ou arquivo inválido.' });
+  }
+
+  if (projectId) {
+    const existingProj = (userDb.projects || []).find(p => p.id === projectId);
+    if (existingProj) {
+      existingProj.category = cat.name;
+      existingProj.updatedAt = new Date().toISOString();
+    }
+  } else if (driveId) {
+    const matchingProj = (userDb.projects || []).find(p => !p.archived && p.driveFolderId === driveId && !p.isFile);
+    if (matchingProj && moveFromCategoryId) {
+      matchingProj.category = cat.name;
+      matchingProj.updatedAt = new Date().toISOString();
+    }
+  }
+
+  if (moveFromCategoryId && moveFromCategoryId !== cat.id && moveFromCategoryId !== cat.name) {
+    const oldCat = (userDb.categories || []).find(
+      c => c.id === moveFromCategoryId || (c.name && c.name.toLowerCase() === String(moveFromCategoryId).toLowerCase())
+    );
+    if (oldCat && Array.isArray(oldCat.items)) {
+      oldCat.items = oldCat.items.filter(it =>
+        (driveId ? it.driveId !== driveId : true) &&
+        (projectId ? it.projectId !== projectId : true)
+      );
+    }
+  }
+
+  if (!Array.isArray(cat.items)) cat.items = [];
+  const exists = cat.items.find(it =>
+    (driveId && it.driveId === driveId && (it.accountId || 'primary-google') === accountId) ||
+    (projectId && it.projectId === projectId)
+  );
+
+  if (!exists) {
+    cat.items.push({
+      id: `catitem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      accountId: accountId || 'primary-google',
+      provider: provider || 'google',
+      driveId: driveId || '',
+      itemType: itemType === 'file' ? 'file' : 'folder',
+      name: String(name || 'Item').trim(),
+      mimeType: mimeType || '',
+      fileType: fileType || (itemType === 'file' ? 'file' : 'folder'),
+      projectId: projectId || null,
+      addedAt: new Date().toISOString()
+    });
+  } else {
+    if (name) exists.name = String(name).trim();
+    if (projectId && !exists.projectId) exists.projectId = projectId;
+  }
+
+  storage.saveUserDb(req.user.id, userDb);
+  res.json({ success: true, category: cat, categories: userDb.categories });
+});
+
+// 3.4.2 Remover pasta ou arquivo específico de uma Categoria (NUNCA exclui do Drive nem quebra links existentes)
+app.delete('/api/categories/:id/items/:itemKey', requireAuthor, (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const catId = req.params.id;
+  const itemKey = decodeURIComponent(req.params.itemKey || '');
+  const cat = (userDb.categories || []).find(
+    c => c.id === catId || (c.name && c.name.toLowerCase() === String(catId || '').toLowerCase())
+  );
+  if (!cat) return res.status(404).json({ error: 'Categoria não encontrada.' });
+
+  if (Array.isArray(cat.items)) {
+    cat.items = cat.items.filter(it =>
+      it.id !== itemKey && it.driveId !== itemKey && it.projectId !== itemKey
+    );
+  }
+
+  (userDb.projects || []).forEach(p => {
+    if (p.category === cat.name && (p.id === itemKey || p.driveFolderId === itemKey)) {
+      p.category = '';
+      p.updatedAt = new Date().toISOString();
+    }
+  });
+
+  storage.saveUserDb(req.user.id, userDb);
+  res.json({ success: true, category: cat, categories: userDb.categories });
 });
 
 // ==========================================
@@ -4403,7 +5004,12 @@ app.get('/api/stream/alpha-status', async (req, res) => {
     }
 
     const found = storage.findVideoByDriveId(fileId);
-    if (!found) return res.status(404).json({ error: 'Vídeo não encontrado' });
+    if (!found) {
+      if (req.user && req.user.isAuthor) {
+        return res.json({ ready: true, converting: false, isAlpha: false });
+      }
+      return res.status(404).json({ error: 'Vídeo não encontrado' });
+    }
 
     if (!found.video || !found.video.isAlpha) {
       return res.json({ ready: true, converting: false, isAlpha: false });
@@ -4450,7 +5056,12 @@ app.get('/api/stream/video-status', async (req, res) => {
   if (req.query.drive) {
     const fileId = String(req.query.drive);
     const found = storage.findVideoByDriveId(fileId);
-    if (!found) return res.status(404).json({ error: 'Vídeo não encontrado' });
+    if (!found) {
+      if (req.user && req.user.isAuthor) {
+        return res.json({ ready: true, converting: false, quality: 'original' });
+      }
+      return res.status(404).json({ error: 'Vídeo não encontrado' });
+    }
 
     const fileName = (found.video?.fileName || '').toLowerCase();
     const mime = (found.video?.mimeType || '').toLowerCase();
@@ -4631,7 +5242,7 @@ function ensureDrivePreviewCached(userDb, fileId, sizeBucket, video) {
     const again = getCachedPreviewPath(fileId, sizeBucket);
     if (again) return again;
 
-    const token = await google.getDriveAccessToken(() => userDb);
+    const token = await google.getDriveAccessToken(userDb);
 
     // 1. Tentativa direta com thumbnailLink já conhecido em memória (evita chamada extra de metadados)
     if (video && video.thumbnailLink) {
@@ -4726,14 +5337,27 @@ app.get('/api/stream/preview', async (req, res) => {
   if (!fileId) return res.status(400).send('ID do arquivo ausente');
 
   const found = storage.findVideoByDriveId(fileId);
-  if (!found) {
+  let video = null;
+  let driveCtx = null;
+
+  if (found) {
+    const { project, userDb, userId } = found;
+    video = found.video;
+    if (project && !isVideoAccessAuthorized(req, video, project, userId, userDb)) {
+      return res.status(401).send('Acesso bloqueado: senha necessária');
+    }
+    driveCtx = (project && project.accountId && project.accountId !== 'primary-google')
+      ? google.makeAccountContext(userDb, project.accountId)
+      : userDb;
+  } else if (req.user && req.user.isAuthor) {
+    const authorDb = storage.getUserDb(req.user.id);
+    const reqAccountId = req.query.accountId ? String(req.query.accountId).trim() : 'primary-google';
+    driveCtx = google.makeAccountContext(authorDb, reqAccountId);
+  } else {
     return res.status(403).send('Acesso não autorizado');
   }
 
-  const { video, project, userDb, userId } = found;
-  if (project && !isVideoAccessAuthorized(req, video, project, userId, userDb)) {
-    return res.status(401).send('Acesso bloqueado: senha necessária');
-  }
+  const userDb = driveCtx;
 
   const requestedSize = parseInt(req.query.size, 10);
   const sizeBucket = [320, 400, 600, 1024, 1600, 2048].find(b => b >= requestedSize) || (requestedSize > 2048 ? 2048 : 600);
@@ -4792,7 +5416,7 @@ app.get('/api/stream/preview', async (req, res) => {
       try {
         let ffmpegPath = 'ffmpeg';
         try { ffmpegPath = require('ffmpeg-static') || 'ffmpeg'; } catch (e) {}
-        const token = await google.getDriveAccessToken(() => userDb);
+        const token = await google.getDriveAccessToken(userDb);
         const driveMediaUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`;
         const tempOutput = `${cacheBase}.jpg`;
         await new Promise((resolve, reject) => {
@@ -4887,13 +5511,24 @@ app.get('/api/stream', async (req, res) => {
   if (req.query.drive) {
     const fileId = String(req.query.drive);
     const found = storage.findVideoByDriveId(fileId);
-    if (!found) {
-      return res.status(403).send('Acesso não autorizado');
-    }
+    let video = null;
+    let userDb = null;
 
-    const { video, project, userDb, userId } = found;
-    if (project && !isProjectAccessAuthorized(req, project, userId, userDb)) {
-      return res.status(401).send('Acesso bloqueado: senha do diretório necessária');
+    if (found) {
+      const { project, userId } = found;
+      video = found.video;
+      if (project && !isProjectAccessAuthorized(req, project, userId, found.userDb)) {
+        return res.status(401).send('Acesso bloqueado: senha do diretório necessária');
+      }
+      userDb = (project && project.accountId && project.accountId !== 'primary-google')
+        ? google.makeAccountContext(found.userDb, project.accountId)
+        : found.userDb;
+    } else if (req.user && req.user.isAuthor) {
+      const authorDb = storage.getUserDb(req.user.id);
+      const reqAccountId = req.query.accountId ? String(req.query.accountId).trim() : 'primary-google';
+      userDb = google.makeAccountContext(authorDb, reqAccountId);
+    } else {
+      return res.status(403).send('Acesso não autorizado');
     }
     const isDownload = req.query.download === '1';
 

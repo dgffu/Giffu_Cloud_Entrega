@@ -106,6 +106,67 @@ const Auth = {
     });
   },
 
+  connectAdditionalGoogleAccount() {
+    if (!this.config.configured) {
+      return Promise.reject(new Error('Login com Google ainda não configurado.'));
+    }
+    const url = '/api/auth/google/start?mode=add_google_account';
+    const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)
+      || (window.matchMedia && window.matchMedia('(max-width: 768px)').matches)
+      || ('ontouchstart' in window && window.innerWidth <= 1024);
+
+    if (isMobile) {
+      try { sessionStorage.setItem('giffu_auth_return', window.location.pathname + window.location.search); } catch (_) {}
+      window.location.href = url;
+      return new Promise(() => {});
+    }
+
+    const width = 520;
+    const height = 680;
+    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+    let popup = null;
+    try {
+      popup = window.open(url, 'giffu-google-add-account', `width=${width},height=${height},left=${left},top=${top}`);
+    } catch (_) {}
+
+    if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+      try { sessionStorage.setItem('giffu_auth_return', window.location.pathname + window.location.search); } catch (_) {}
+      window.location.href = url;
+      return new Promise(() => {});
+    }
+
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      let timer = null;
+      const cleanup = () => {
+        finished = true;
+        window.removeEventListener('message', onMessage);
+        clearInterval(timer);
+      };
+      const onMessage = (event) => {
+        if (event.origin !== window.location.origin) return;
+        const data = event.data;
+        if (!data || data.type !== 'giffu-auth') return;
+        cleanup();
+        if (!data.ok) return reject(new Error(data.error || 'Conexão cancelada'));
+        resolve(data);
+      };
+      window.addEventListener('message', onMessage);
+      timer = setInterval(() => {
+        if (popup.closed && !finished) {
+          clearInterval(timer);
+          setTimeout(() => {
+            if (!finished) {
+              cleanup();
+              reject(new Error('Conexão cancelada'));
+            }
+          }, 800);
+        }
+      }, 500);
+    });
+  },
+
   async logout() {
     try {
       await fetch('/api/auth/logout', { method: 'POST' });

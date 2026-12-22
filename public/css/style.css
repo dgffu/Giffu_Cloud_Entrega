@@ -8634,7 +8634,8 @@ body.video-fullscreen-active .mobile-portrait-guard {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  overscroll-behavior-x: auto;
   padding: 6px;
   outline: none;
 }
@@ -8682,8 +8683,9 @@ body:has(.macos-columns-viewport) {
   flex: 1;
   height: 100% !important;
   min-height: 0 !important;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  -webkit-overflow-scrolling: touch;
 }
 
 .macos-col-item {

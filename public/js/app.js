@@ -10970,7 +10970,8 @@ class EntregaApp {
 
     // Remove listener de teclado anterior se houver
     if (this._columnsKeydownHandler) {
-      window.removeEventListener('keydown', this._columnsKeydownHandler);
+      window.removeEventListener('keydown', this._columnsKeydownHandler, true);
+      window.removeEventListener('keydown', this._columnsKeydownHandler, false);
       this._columnsKeydownHandler = null;
     }
 
@@ -11475,6 +11476,11 @@ class EntregaApp {
 
         const col = itemEl.closest('.macos-column');
         const colIndex = col ? col.getAttribute('data-col-index') : '0';
+        if (col) {
+          this._columnsFocusedColType = col.getAttribute('data-col-type') || 'folders';
+          this._columnsFocusedColIndex = parseInt(colIndex || '0', 10);
+        }
+        try { itemEl.focus({ preventScroll: true }); } catch (_) {}
         const context = `column_${colIndex}`;
         const fileId = itemEl.getAttribute('data-file-id');
 
@@ -11673,9 +11679,11 @@ class EntregaApp {
       if (this.currentView !== "author" && this.currentView !== "client_gallery" && !(this.currentView === "author_lobby" && this.lobbyViewMode === "columns")) return;
       if (this.galleryViewMode !== "columns" && this.lobbyViewMode !== "columns") return;
 
-      // Se o Quick Look (Espaço) já estiver aberto: Espaço ou Escape fecha; setas Cima/Baixo navegam entre arquivos da coluna
+      const isSpaceKey = (e.key === " " || e.code === "Space");
+
+      // Se o Quick Look (Espaço) já estiver aberto: Espaço ou Escape fecha; setas navegam entre arquivos da coluna
       if (this._quickLookOverlayEl && document.body.contains(this._quickLookOverlayEl)) {
-        if (e.key === " " || e.key === "Escape") {
+        if (isSpaceKey || e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
           this.closeColumnsQuickLook();
@@ -11692,9 +11700,13 @@ class EntregaApp {
       }
 
       const keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " "];
-      if (!keys.includes(e.key)) return;
+      if (!keys.includes(e.key) && !isSpaceKey) return;
 
-      const columns = Array.from(viewport.querySelectorAll(".macos-column"));
+      const liveViewport = document.querySelector("#macosColumnsViewport") || viewport;
+      if (!liveViewport) return;
+      const liveProj = this.selectedProject || proj;
+
+      const columns = Array.from(liveViewport.querySelectorAll(".macos-column"));
       if (columns.length === 0) return;
 
       // Descobre qual coluna está com foco/ativa
@@ -11839,30 +11851,38 @@ class EntregaApp {
             prevSelected.click();
           }
         }
-      } else if (e.key === "Enter" || e.key === " ") {
-        if (e.key === " ") {
+      } else if (e.key === "Enter" || isSpaceKey) {
+        if (isSpaceKey) {
           if (this.isSelectionMode && activeItem) {
             e.preventDefault();
             const cb = activeItem.querySelector('.macos-col-checkbox');
             if (cb) cb.click();
             return;
           }
-          // Exclusivamente para arquivos no modo coluna: pastas não têm ação ao apertar Espaço
-          const targetFileEl = (activeItem && activeItem.classList.contains("macos-col-file"))
+          // Exclusivamente para arquivos no modo coluna: se o usuário parou numa pasta (.macos-col-folder.active), não faz nada
+          if (activeItem && activeItem.classList.contains("macos-col-folder") && activeItem.classList.contains("active")) {
+            return;
+          }
+          // Resolve o arquivo ativo no DOM atual (mesmo se o foco do teclado estiver em um botão ou coluna pai .in-path)
+          let targetFileEl = (activeItem && activeItem.classList.contains("macos-col-file"))
             ? activeItem
-            : null;
+            : liveViewport.querySelector(".macos-col-file.active");
+          if (!targetFileEl && this.columnsPreviewItemId) {
+            targetFileEl = liveViewport.querySelector(`.macos-col-file[data-file-id="${CSS.escape(this.columnsPreviewItemId)}"]`);
+          }
           if (!targetFileEl) {
             return;
           }
           e.preventDefault();
+          e.stopPropagation();
           const fileId = targetFileEl.getAttribute("data-file-id");
-          const vid = (proj.videos || []).find(v => v.id === fileId);
-          if (vid) {
+          const vid = ((liveProj && liveProj.videos) || []).find(v => v.id === fileId);
+          if (vid && liveProj) {
             const colEl = targetFileEl.closest(".macos-column");
             const colFileIds = colEl
               ? Array.from(colEl.querySelectorAll(".macos-col-file[data-file-id]")).map(el => el.getAttribute("data-file-id")).filter(Boolean)
               : [vid.id];
-            this.openColumnsQuickLook(vid, proj, colFileIds);
+            this.openColumnsQuickLook(vid, liveProj, colFileIds);
           }
           return;
         }
@@ -11895,7 +11915,7 @@ class EntregaApp {
         }
       }
     };
-    window.addEventListener('keydown', keyHandler);
+    window.addEventListener('keydown', keyHandler, true);
     this._columnsKeydownHandler = keyHandler;
   }
 

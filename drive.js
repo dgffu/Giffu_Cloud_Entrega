@@ -152,8 +152,8 @@ async function streamListChildren(readDB, folderId = 'root', { section = 'my_dri
       const sharedByEmail = (raw.sharingUser && raw.sharingUser.emailAddress)
         || (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].emailAddress)
         || '';
-      const sharedByName = (raw.sharingUser && raw.sharingUser.displayName)
-        || (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].displayName)
+      const sharedByName = (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].displayName)
+        || (raw.sharingUser && raw.sharingUser.displayName)
         || '';
 
       if (isFolderMime(effectiveMime)) {
@@ -233,7 +233,10 @@ async function searchDriveItems(readDB, queryText, { folderId = null, classifyRe
       const sharedByEmail = (raw.sharingUser && raw.sharingUser.emailAddress)
         || (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].emailAddress)
         || '';
-      folders.push({ id: raw.id, name: childName, parentId: parentRef, path: childName, accountId, sharedByEmail, modifiedTime: raw.modifiedTime || '', createdTime: raw.createdTime || '' });
+      const sharedByName = (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].displayName)
+        || (raw.sharingUser && raw.sharingUser.displayName)
+        || '';
+      folders.push({ id: raw.id, name: childName, parentId: parentRef, path: childName, accountId, sharedByEmail, sharedByName, modifiedTime: raw.modifiedTime || '', createdTime: raw.createdTime || '' });
     } else if (!isGoogleDocOrNative(raw.mimeType)) {
       const formatted = formatDriveItem(raw, parentRef, '', classifyResolution);
       formatted.accountId = accountId;

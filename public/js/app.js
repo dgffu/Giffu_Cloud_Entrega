@@ -8969,7 +8969,7 @@ class EntregaApp {
                 } else {
                   countStr = 'Vazia';
                 }
-                const sharedEmail = isSharedWithMeGrid ? (sub.sharedByEmail || '') : '';
+                const sharedEmail = isSharedWithMeGrid ? (sub.sharedByEmail || sub.sharedByName || '') : '';
                 const isFolderSelected = this.isSelectionMode && this.selectedFolderIds && this.selectedFolderIds.has(sub.id);
                 const unresolvedInSub = isLiveCloudSub ? 0 : this.getUnresolvedCommentsCountForFolder(proj, sub.id);
                 const subCode = subLinkedInfo ? subLinkedInfo.code : (sub.customUrl || sub.shortCode || sub.id);
@@ -9838,7 +9838,7 @@ class EntregaApp {
               const unresolvedInSub = this.getUnresolvedCommentsCountForFolder(effectiveProj, sub.id);
               const isSubProtected = this.isFolderPasswordProtected(sub, effectiveProj);
               const isSubLocked = this.isFolderLockedForClient(sub, effectiveProj);
-              const sharedEmail = isSharedWithMeColumn ? (sub.sharedByEmail || '') : '';
+              const sharedEmail = isSharedWithMeColumn ? (sub.sharedByEmail || sub.sharedByName || '') : '';
 
               return `
                 <div class="macos-col-item macos-col-folder ${isSharedWithMeColumn ? 'is-shared-with-me-row' : ''} ${folderItemClass} ${isFolderBatchSelected ? 'selected-for-batch' : ''}" 

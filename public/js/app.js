@@ -2757,19 +2757,23 @@ class EntregaApp {
 
   async init() {
     if (this.handlePwaStartup()) return;
-    this.setupTheme();
-    this.setupMobileOrientationGuard();
-    this.setupMediaSessionCleanup();
-    await window.Auth.init();
-    this.authorSession = this.loadAuthorSession();
-    await this.fetchData();
-    this.initNotificationsManager();
-    this.initSyncQueueManager();
-    this.detectRoute();
-    this.bindGlobalEvents();
-    this.setupCategoryContextMenu();
-    this.setupUniversalContextMenu();
-    this.setupAddCategoryColorPicker();
+    try {
+      this.setupTheme();
+      this.setupMobileOrientationGuard();
+      this.setupMediaSessionCleanup();
+      await window.Auth.init();
+      this.authorSession = this.loadAuthorSession();
+      await this.fetchData();
+      this.initNotificationsManager();
+      this.initSyncQueueManager();
+      this.detectRoute();
+      this.bindGlobalEvents();
+      this.setupCategoryContextMenu();
+      this.setupUniversalContextMenu();
+      this.setupAddCategoryColorPicker();
+    } finally {
+      this.dismissClientInitialLoader();
+    }
   }
 
   setupMediaSessionCleanup() {

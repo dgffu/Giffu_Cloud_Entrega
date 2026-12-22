@@ -5934,12 +5934,18 @@ function sendHtmlWithTitle(reqOrRes, resOrTitle, pageTitle, hideBrand = true, au
       const bootTheme = clientBootOpts.customTheme === 'light' ? 'light' : 'dark';
       const hideHdrClass = clientBootOpts.showPageHeader ? '' : ' client-hide-page-header';
       html = html.replace(
-        /<html\s+lang="pt-BR"\s+data-theme="dark">/i,
-        `<html lang="pt-BR" data-theme="${bootTheme}" class="client-boot-loading">`
+        /<html\s+lang="pt-BR"[^>]*>/i,
+        `<html lang="pt-BR" data-theme="${bootTheme}" data-client-route="1" class="client-boot-loading">`
       );
       html = html.replace(
-        /<body>/i,
+        /<body[^>]*>/i,
         `<body data-client-custom-theme="${bootTheme}" class="client-boot-loading${hideHdrClass}">`
+      );
+    } else if (clientBootOpts && (clientBootOpts.customTheme === 'light' || clientBootOpts.customTheme === 'dark')) {
+      const bootTheme = clientBootOpts.customTheme;
+      html = html.replace(
+        /<html\s+lang="pt-BR"[^>]*>/i,
+        `<html lang="pt-BR" data-theme="${bootTheme}" class="client-boot-loading">`
       );
     }
     const safeTitle = (pageTitle || (hideBrand ? 'Cloud' : `${authorName} Cloud`))
@@ -6187,7 +6193,8 @@ app.get('/author', (req, res) => {
     const userDb = storage.getUserDb(req.user.id);
     const authorColor = (userDb && userDb.settings && userDb.settings.defaultColor) || '#FF5400';
     const authorName = (userDb && userDb.settings && userDb.settings.authorName) || (userDb && userDb.user && userDb.user.name) || 'Giffú';
-    return sendHtmlWithTitle(req, res, `${authorName} Cloud`, false, authorName, authorColor);
+    const authorTheme = (userDb && userDb.settings && userDb.settings.theme === 'light') ? 'light' : 'dark';
+    return sendHtmlWithTitle(req, res, `${authorName} Cloud`, false, authorName, authorColor, null, { isClientRoute: false, customTheme: authorTheme });
   }
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
@@ -6197,7 +6204,8 @@ app.get('/', (req, res) => {
     const userDb = storage.getUserDb(req.user.id);
     const authorColor = (userDb && userDb.settings && userDb.settings.defaultColor) || '#FF5400';
     const authorName = (userDb && userDb.settings && userDb.settings.authorName) || (userDb && userDb.user && userDb.user.name) || 'Giffú';
-    return sendHtmlWithTitle(req, res, `${authorName} Cloud`, false, authorName, authorColor);
+    const authorTheme = (userDb && userDb.settings && userDb.settings.theme === 'light') ? 'light' : 'dark';
+    return sendHtmlWithTitle(req, res, `${authorName} Cloud`, false, authorName, authorColor, null, { isClientRoute: false, customTheme: authorTheme });
   }
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });

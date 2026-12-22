@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-BR" data-theme="dark">
+<html lang="pt-BR" data-theme="dark" class="client-boot-loading">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -42,9 +42,21 @@
   <link rel="stylesheet" href="/css/style.css">
   <link rel="stylesheet" href="/css/player.css">
   <link rel="stylesheet" href="/css/annotation.css">
+  <script>
+    (function() {
+      try {
+        if (!document.documentElement.hasAttribute('data-client-route')) {
+          var t = localStorage.getItem('giffu_theme');
+          if (t === 'light' || t === 'dark') {
+            document.documentElement.setAttribute('data-theme', t);
+          }
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
-<body>
-  <!-- Tela de loading sutil e elegante para rotas de cliente (evita flash do esqueleto do Cloud) -->
+<body class="client-boot-loading">
+  <!-- Tela de loading sutil e elegante na abertura do site (Autor e Cliente — evita flash do esqueleto) -->
   <div id="clientInitialLoader" class="client-initial-loader" aria-live="polite">
     <div class="client-loader-inner">
       <div class="client-loader-line-track" aria-hidden="true">

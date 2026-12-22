@@ -11930,9 +11930,28 @@ class EntregaApp {
     this._columnsKeydownHandler = keyHandler;
   }
 
+  canOpenInQuickLook(vid) {
+    if (!vid) return false;
+    const itemType = this.getItemType(vid);
+    const ext = (this.getFileExtension(vid) || '').replace(/^\./, '').toLowerCase();
+    const isDesignFile = ext === 'psd' || ext === 'ai' || vid.subType === 'psd' || vid.subType === 'ai';
+    const isTextLike = ['txt', 'md', 'json', 'csv', 'xml', 'srt', 'vtt', 'log', 'yaml', 'yml', 'ini', 'env', 'js', 'ts', 'css', 'html'].includes(ext);
+    if (itemType === 'pdf' || ext === 'pdf') return Boolean(vid.url);
+    if (itemType === 'image' || isDesignFile) return Boolean(vid.driveFileId || vid.previewUrl || vid.url);
+    if (itemType === 'video') return Boolean(vid.url);
+    if (itemType === 'audio') return Boolean(vid.url);
+    if (isTextLike) return Boolean(vid.url);
+    return false;
+  }
+
   // macOS Finder Quick Look (Espaço no modo Colunas apenas, exclusivo para arquivos)
   openColumnsQuickLook(vid, proj, colFileIds = []) {
     if (!vid || !proj) return;
+    if (!this.canOpenInQuickLook(vid)) {
+      this.closeColumnsQuickLook();
+      window.showToast('Preview Indisponível', 'info');
+      return;
+    }
     this.closeColumnsQuickLook();
 
     const listIds = Array.isArray(colFileIds) && colFileIds.length > 0 ? colFileIds : [vid.id];
@@ -12012,7 +12031,12 @@ class EntregaApp {
     const nextVid = (st.proj.videos || []).find(v => v.id === nextId);
     if (!nextVid) return;
 
-    this.renderColumnsQuickLookContent(nextVid, st.proj);
+    if (!this.canOpenInQuickLook(nextVid)) {
+      this.closeColumnsQuickLook();
+      window.showToast('Preview Indisponível', 'info');
+    } else {
+      this.renderColumnsQuickLookContent(nextVid, st.proj);
+    }
 
     // Mantém a seleção na coluna sincronizada com o Quick Look (como no macOS Finder)
     const fileEl = document.querySelector(`#macosColumnsViewport .macos-col-file[data-file-id="${CSS.escape(nextId)}"]`);
@@ -12104,13 +12128,8 @@ class EntregaApp {
             img.dataset.triedFallback = '1';
             img.src = fallbackSrc;
           } else {
-            stage.innerHTML = `
-              <div class="macos-ql-file-box">
-                <div class="macos-ql-file-ext">${this.escapeHtml(ext || 'IMG')}</div>
-                <div class="macos-ql-file-name">${this.escapeHtml(displayName)}</div>
-                ${vid.size ? `<div class="macos-ql-file-size">${this.escapeHtml(vid.size)}</div>` : ''}
-              </div>
-            `;
+            this.closeColumnsQuickLook();
+            window.showToast('Preview Indisponível', 'info');
           }
         };
       }
@@ -12130,13 +12149,8 @@ class EntregaApp {
           if (loader) loader.remove();
         };
         img.onerror = () => {
-          stage.innerHTML = `
-            <div class="macos-ql-file-box">
-              <div class="macos-ql-file-ext">${this.escapeHtml(ext || 'DESIGN')}</div>
-              <div class="macos-ql-file-name">${this.escapeHtml(displayName)}</div>
-              ${vid.size ? `<div class="macos-ql-file-size">${this.escapeHtml(vid.size)}</div>` : ''}
-            </div>
-          `;
+          this.closeColumnsQuickLook();
+          window.showToast('Preview Indisponível', 'info');
         };
       }
     } else if (itemType === 'video') {
@@ -12144,6 +12158,13 @@ class EntregaApp {
       stage.innerHTML = `
         <video class="macos-ql-video ${vid.isAlpha ? 'alpha-checkerboard-bg' : ''}" src="${vid.url}" ${poster ? `poster="${poster}"` : ''} controls autoplay playsinline preload="auto"></video>
       `;
+      const vEl = stage.querySelector('.macos-ql-video');
+      if (vEl) {
+        vEl.onerror = () => {
+          this.closeColumnsQuickLook();
+          window.showToast('Preview Indisponível', 'info');
+        };
+      }
     } else if (itemType === 'audio') {
       stage.innerHTML = `
         <div class="macos-ql-audio-box">
@@ -12175,13 +12196,8 @@ class EntregaApp {
         })
         .catch(() => {
           if (!this._quickLookOverlayEl) return;
-          stage.innerHTML = `
-            <div class="macos-ql-file-box">
-              <div class="macos-ql-file-ext">${this.escapeHtml(ext || 'TXT')}</div>
-              <div class="macos-ql-file-name">${this.escapeHtml(displayName)}</div>
-              ${vid.size ? `<div class="macos-ql-file-size">${this.escapeHtml(vid.size)}</div>` : ''}
-            </div>
-          `;
+          this.closeColumnsQuickLook();
+          window.showToast('Preview Indisponível', 'info');
         });
     } else {
       const thumb = this.getItemThumbnailSrc(vid);

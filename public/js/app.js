@@ -11637,13 +11637,31 @@ class EntregaApp {
       this.attachDragAndDropHandlers();
     }
 
-    // Navegação completa por setas do teclado (macOS Finder style: Cima, Baixo, Esquerda, Direita, Enter)
+    // Navegação completa por setas do teclado (macOS Finder style: Cima, Baixo, Esquerda, Direita, Enter, Espaço Quick Look)
     const keyHandler = (e) => {
       const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
       if (tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable) return;
       if (document.querySelector(".modal.active, .modal.show, [data-modal-open=\"true\"]")) return;
       if (this.currentView !== "author" && this.currentView !== "client_gallery" && !(this.currentView === "author_lobby" && this.lobbyViewMode === "columns")) return;
       if (this.galleryViewMode !== "columns" && this.lobbyViewMode !== "columns") return;
+
+      // Se o Quick Look (Espaço) já estiver aberto: Espaço ou Escape fecha; setas Cima/Baixo navegam entre arquivos da coluna
+      if (this._quickLookOverlayEl && document.body.contains(this._quickLookOverlayEl)) {
+        if (e.key === " " || e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          this.closeColumnsQuickLook();
+          return;
+        }
+        if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          e.preventDefault();
+          e.stopPropagation();
+          const dir = (e.key === "ArrowDown" || e.key === "ArrowRight") ? 1 : -1;
+          this.navigateColumnsQuickLook(dir);
+          return;
+        }
+        return;
+      }
 
       const keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " "];
       if (!keys.includes(e.key)) return;
@@ -11794,6 +11812,33 @@ class EntregaApp {
           }
         }
       } else if (e.key === "Enter" || e.key === " ") {
+        if (e.key === " ") {
+          if (this.isSelectionMode && activeItem) {
+            e.preventDefault();
+            const cb = activeItem.querySelector('.macos-col-checkbox');
+            if (cb) cb.click();
+            return;
+          }
+          // Exclusivamente para arquivos no modo coluna: pastas não têm ação ao apertar Espaço
+          const targetFileEl = (activeItem && activeItem.classList.contains("macos-col-file"))
+            ? activeItem
+            : null;
+          if (!targetFileEl) {
+            return;
+          }
+          e.preventDefault();
+          const fileId = targetFileEl.getAttribute("data-file-id");
+          const vid = (proj.videos || []).find(v => v.id === fileId);
+          if (vid) {
+            const colEl = targetFileEl.closest(".macos-column");
+            const colFileIds = colEl
+              ? Array.from(colEl.querySelectorAll(".macos-col-file[data-file-id]")).map(el => el.getAttribute("data-file-id")).filter(Boolean)
+              : [vid.id];
+            this.openColumnsQuickLook(vid, proj, colFileIds);
+          }
+          return;
+        }
+
         e.preventDefault();
         if (this.isSelectionMode && activeItem) {
           const cb = activeItem.querySelector('.macos-col-checkbox');
@@ -11824,6 +11869,214 @@ class EntregaApp {
     };
     window.addEventListener('keydown', keyHandler);
     this._columnsKeydownHandler = keyHandler;
+  }
+
+  // macOS Finder Quick Look (Espaço no modo Colunas apenas, exclusivo para arquivos)
+  openColumnsQuickLook(vid, proj, colFileIds = []) {
+    if (!vid || !proj) return;
+    this.closeColumnsQuickLook();
+
+    const listIds = Array.isArray(colFileIds) && colFileIds.length > 0 ? colFileIds : [vid.id];
+    const currentIdx = Math.max(0, listIds.indexOf(vid.id));
+    this._quickLookState = {
+      proj,
+      fileIds: listIds,
+      index: currentIdx
+    };
+
+    const overlay = document.createElement('div');
+    overlay.id = 'macosQuickLookOverlay';
+    overlay.className = 'macos-quicklook-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.innerHTML = `
+      <div class="macos-quicklook-window" id="macosQuickLookWindow">
+        <div class="macos-quicklook-header">
+          <div class="macos-quicklook-title-wrap">
+            <span class="macos-quicklook-title" id="qlFileTitle"></span>
+            <span class="macos-quicklook-meta" id="qlFileMeta"></span>
+          </div>
+          <div class="macos-quicklook-actions">
+            ${listIds.length > 1 ? `
+              <div class="macos-quicklook-nav">
+                <button type="button" class="macos-ql-icon-btn" id="qlBtnPrev" title="Anterior (↑)" aria-label="Arquivo anterior">‹</button>
+                <span class="macos-quicklook-counter" id="qlCounter"></span>
+                <button type="button" class="macos-ql-icon-btn" id="qlBtnNext" title="Próximo (↓)" aria-label="Próximo arquivo">›</button>
+              </div>
+            ` : ''}
+            <button type="button" class="macos-ql-action-btn" id="qlBtnOpenFull" title="Abrir visualização completa">Abrir</button>
+            <a class="macos-ql-action-btn" id="qlBtnDownload" title="Baixar arquivo original">Baixar</a>
+            <button type="button" class="macos-ql-close-btn" id="qlBtnClose" title="Fechar (Espaço / Esc)" aria-label="Fechar preview">&times;</button>
+          </div>
+        </div>
+        <div class="macos-quicklook-stage" id="qlStage"></div>
+      </div>
+    `;
+
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) this.closeColumnsQuickLook();
+    });
+    document.body.appendChild(overlay);
+    this._quickLookOverlayEl = overlay;
+
+    overlay.querySelector('#qlBtnClose')?.addEventListener('click', () => this.closeColumnsQuickLook());
+    overlay.querySelector('#qlBtnPrev')?.addEventListener('click', () => this.navigateColumnsQuickLook(-1));
+    overlay.querySelector('#qlBtnNext')?.addEventListener('click', () => this.navigateColumnsQuickLook(1));
+    overlay.querySelector('#qlBtnOpenFull')?.addEventListener('click', () => {
+      const st = this._quickLookState;
+      const curId = st && st.fileIds[st.index];
+      const curVid = st && (st.proj.videos || []).find(v => v.id === curId);
+      const curProj = st && st.proj;
+      this.closeColumnsQuickLook();
+      if (curVid && curProj) {
+        this.selectedVideo = curVid;
+        this.currentView = 'client_player';
+        this.isIsolatedFile = false;
+        const targetUrl = this.isClientMode
+          ? `/${curVid.shortCode || curVid.id}`
+          : `/author?project=${curProj.id}&video=${curVid.id}`;
+        window.history.pushState({}, '', targetUrl);
+        this.render();
+      }
+    });
+
+    this.renderColumnsQuickLookContent(vid, proj);
+    requestAnimationFrame(() => overlay.classList.add('is-open'));
+  }
+
+  navigateColumnsQuickLook(delta) {
+    const st = this._quickLookState;
+    if (!st || !st.fileIds || st.fileIds.length <= 1) return;
+    const nextIndex = (st.index + delta + st.fileIds.length) % st.fileIds.length;
+    st.index = nextIndex;
+    const nextId = st.fileIds[nextIndex];
+    const nextVid = (st.proj.videos || []).find(v => v.id === nextId);
+    if (!nextVid) return;
+
+    this.renderColumnsQuickLookContent(nextVid, st.proj);
+
+    // Mantém a seleção na coluna sincronizada com o Quick Look (como no macOS Finder)
+    const fileEl = document.querySelector(`#macosColumnsViewport .macos-col-file[data-file-id="${CSS.escape(nextId)}"]`);
+    if (fileEl) {
+      this.columnsPreviewItemId = nextId;
+      const col = fileEl.closest('.macos-column');
+      if (col) {
+        col.querySelectorAll('.macos-col-item').forEach(el => {
+          el.classList.remove('active');
+          el.setAttribute('aria-selected', 'false');
+        });
+      }
+      fileEl.classList.add('active');
+      fileEl.setAttribute('aria-selected', 'true');
+      fileEl.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  renderColumnsQuickLookContent(vid, proj) {
+    const overlay = this._quickLookOverlayEl;
+    if (!overlay || !vid) return;
+
+    // Interrompe qualquer vídeo/áudio anterior antes de trocar o conteúdo
+    overlay.querySelectorAll('video, audio').forEach(m => {
+      try { m.pause(); m.removeAttribute('src'); m.load(); } catch (_) {}
+    });
+
+    const titleEl = overlay.querySelector('#qlFileTitle');
+    const metaEl = overlay.querySelector('#qlFileMeta');
+    const counterEl = overlay.querySelector('#qlCounter');
+    const dlBtn = overlay.querySelector('#qlBtnDownload');
+    const stage = overlay.querySelector('#qlStage');
+
+    const displayName = vid.fileName || this.getDisplayTitle(vid);
+    const itemType = this.getItemType(vid);
+    const ext = (this.getFileExtension(vid) || '').replace(/^\./, '').toUpperCase();
+    const metaParts = [ext, vid.dimensions || vid.resolution, vid.duration, vid.size].filter(Boolean);
+
+    if (titleEl) {
+      titleEl.textContent = displayName;
+      titleEl.title = displayName;
+    }
+    if (metaEl) metaEl.textContent = metaParts.join(' • ');
+    if (counterEl && this._quickLookState) {
+      counterEl.textContent = `${this._quickLookState.index + 1} / ${this._quickLookState.fileIds.length}`;
+    }
+    if (dlBtn) {
+      const dlUrl = this.buildItemDownloadStreamUrl(vid, proj);
+      dlBtn.href = dlUrl;
+      dlBtn.setAttribute('download', this.buildItemDownloadFileName(vid, 1));
+    }
+
+    if (!stage) return;
+
+    if (itemType === 'image') {
+      const fastSrc = vid.driveFileId
+        ? `/api/stream/preview?drive=${encodeURIComponent(vid.driveFileId)}&size=1600${vid.accountId && vid.accountId !== 'primary-google' ? `&accountId=${encodeURIComponent(vid.accountId)}` : ''}`
+        : (vid.previewUrl || vid.url || '');
+      const fallbackSrc = vid.url || fastSrc;
+      stage.innerHTML = `
+        <div class="macos-ql-loading" id="qlImgLoader"><div class="cloud-pretty-spinner"></div></div>
+        <img class="macos-ql-image" src="${fastSrc}" alt="${this.escapeHtml(displayName)}" />
+      `;
+      const img = stage.querySelector('.macos-ql-image');
+      const loader = stage.querySelector('#qlImgLoader');
+      if (img) {
+        img.onload = () => {
+          img.classList.add('is-loaded');
+          if (loader) loader.remove();
+        };
+        img.onerror = () => {
+          if (img.dataset.triedFallback !== '1' && fallbackSrc && fallbackSrc !== fastSrc) {
+            img.dataset.triedFallback = '1';
+            img.src = fallbackSrc;
+          } else if (loader) {
+            loader.remove();
+          }
+        };
+      }
+    } else if (itemType === 'video') {
+      const poster = this.getItemThumbnailSrc(vid) || '';
+      stage.innerHTML = `
+        <video class="macos-ql-video" src="${vid.url}" ${poster ? `poster="${poster}"` : ''} controls autoplay playsinline preload="auto"></video>
+      `;
+    } else if (itemType === 'audio') {
+      stage.innerHTML = `
+        <div class="macos-ql-audio-box">
+          <div class="macos-ql-audio-icon">
+            <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"></path>
+              <circle cx="6" cy="18" r="3"></circle>
+              <circle cx="18" cy="16" r="3"></circle>
+            </svg>
+          </div>
+          <div class="macos-ql-audio-name">${this.escapeHtml(displayName)}</div>
+          <audio class="macos-ql-audio" src="${vid.url}" controls autoplay></audio>
+        </div>
+      `;
+    } else if (itemType === 'pdf') {
+      stage.innerHTML = `
+        <iframe class="macos-ql-pdf" src="${vid.url}" title="${this.escapeHtml(displayName)}"></iframe>
+      `;
+    } else {
+      const thumb = this.getItemThumbnailSrc(vid);
+      stage.innerHTML = `
+        <div class="macos-ql-file-box">
+          ${thumb ? `<img class="macos-ql-file-thumb" src="${thumb}" alt="${this.escapeHtml(displayName)}" onerror="this.style.display='none'" />` : `<div class="macos-ql-file-ext">${this.escapeHtml(ext || 'ARQUIVO')}</div>`}
+          <div class="macos-ql-file-name">${this.escapeHtml(displayName)}</div>
+          ${vid.size ? `<div class="macos-ql-file-size">${this.escapeHtml(vid.size)}</div>` : ''}
+        </div>
+      `;
+    }
+  }
+
+  closeColumnsQuickLook() {
+    if (this._quickLookOverlayEl) {
+      this._quickLookOverlayEl.querySelectorAll('video, audio').forEach(m => {
+        try { m.pause(); m.removeAttribute('src'); m.load(); } catch (_) {}
+      });
+      try { this._quickLookOverlayEl.remove(); } catch (_) {}
+      this._quickLookOverlayEl = null;
+    }
+    this._quickLookState = null;
   }
 
   updateGalleryDynamicArea(container) {

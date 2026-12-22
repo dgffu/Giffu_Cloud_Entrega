@@ -58,7 +58,7 @@ async function driveGet(readDB, pathAndQuery) {
   return res.json;
 }
 
-const FILE_FIELDS = 'id,name,mimeType,size,parents,hasThumbnail,thumbnailLink,ownedByMe,owners(emailAddress,displayName,me),sharingUser(emailAddress,displayName),capabilities(canEdit,canAddChildren),videoMediaMetadata(width,height,durationMillis),imageMediaMetadata(width,height,rotation),shortcutDetails(targetId,targetMimeType)';
+const FILE_FIELDS = 'id,name,mimeType,size,modifiedTime,createdTime,parents,hasThumbnail,thumbnailLink,ownedByMe,owners(emailAddress,displayName,me),sharingUser(emailAddress,displayName),capabilities(canEdit,canAddChildren),videoMediaMetadata(width,height,durationMillis),imageMediaMetadata(width,height,rotation),shortcutDetails(targetId,targetMimeType)';
 
 async function getItem(readDB, id) {
   if (id === 'root') {
@@ -166,6 +166,8 @@ async function streamListChildren(readDB, folderId = 'root', { section = 'my_dri
           ownedByMe: Boolean(raw.ownedByMe),
           sharedByEmail,
           sharedByName,
+          modifiedTime: raw.modifiedTime || '',
+          createdTime: raw.createdTime || '',
           canEdit: Boolean(raw.capabilities && (raw.capabilities.canEdit || raw.capabilities.canAddChildren))
         });
       } else if (!isGoogleDocOrNative(effectiveMime)) {
@@ -231,7 +233,7 @@ async function searchDriveItems(readDB, queryText, { folderId = null, classifyRe
       const sharedByEmail = (raw.sharingUser && raw.sharingUser.emailAddress)
         || (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].emailAddress)
         || '';
-      folders.push({ id: raw.id, name: childName, parentId: parentRef, path: childName, accountId, sharedByEmail });
+      folders.push({ id: raw.id, name: childName, parentId: parentRef, path: childName, accountId, sharedByEmail, modifiedTime: raw.modifiedTime || '', createdTime: raw.createdTime || '' });
     } else if (!isGoogleDocOrNative(raw.mimeType)) {
       const formatted = formatDriveItem(raw, parentRef, '', classifyResolution);
       formatted.accountId = accountId;
@@ -585,22 +587,24 @@ function formatDriveItem(file, folderId, folderPath, classifyResolution) {
   if (item.sizeBytes === undefined) {
     item.sizeBytes = Number(file.size) || 0;
   }
+  item.modifiedTime = file.modifiedTime || '';
+  item.createdTime = file.createdTime || '';
   return item;
 }
 
 // Lê a pasta (e subpastas de exportação/fotos/entrega/arquivos) e devolve todos os arquivos reais
-async function mirrorFolder(readDB, link, classifyResolution) {
+async function mirrorFolder(readDB, link, classifyResolution, options = {}) {
   const id = extractFileId(link);
   if (!id) throw makeError('Não encontrei um ID de pasta do Google Drive neste link.', 'DRIVE_BAD_LINK', 400);
 
   const root = await getItem(readDB, id);
 
   // Validação rigorosa de permissão do usuário conectado:
-  // Apenas pastas/arquivos da própria conta ou compartilhados explicitamente como EDITOR
+  // Apenas pastas/arquivos da própria conta ou compartilhados explicitamente como EDITOR (exceto downloads diretos read-only do autor em Compartilhados comigo)
   const isOwner = Boolean(root.ownedByMe || (root.owners && root.owners.some(o => o.me)));
   const isEditor = Boolean(root.capabilities && (root.capabilities.canAddChildren || root.capabilities.canEdit));
 
-  if (!isOwner && !isEditor) {
+  if (!options.allowReadOnly && !isOwner && !isEditor) {
     throw makeError(
       'Esta pasta não pertence à sua conta do Google Drive e não foi compartilhada com você como Editor. Apenas pastas da sua própria conta ou compartilhadas como Editor são permitidas.',
       'DRIVE_NOT_OWNER_OR_EDITOR',

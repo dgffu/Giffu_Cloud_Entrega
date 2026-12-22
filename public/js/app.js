@@ -1297,6 +1297,10 @@ class EntregaApp {
     this._lastSelectedAnchor = null;
     this.isLobbyFilterOpen = false;
     this.isGalleryFilterOpen = false;
+    this.isGallerySortOpen = false;
+    const savedSort = this.loadGallerySortPref();
+    this.gallerySortBy = savedSort.by;
+    this.gallerySortDir = savedSort.dir;
     this.activeContextMenuCategory = null;
     this.sidebarCollapsedYears = this.loadCollapsedYears();
     this.sidebarCollapsedCategories = this.loadCollapsedCategories();
@@ -1325,6 +1329,108 @@ class EntregaApp {
     if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
     if (b > 0) return `${b} B`;
     return '';
+  }
+
+  loadGallerySortPref() {
+    try {
+      const raw = localStorage.getItem('giffu_gallery_sort');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const validBy = ['default', 'name', 'date', 'size', 'type'];
+        const by = validBy.includes(parsed?.by) ? parsed.by : 'default';
+        const dir = parsed?.dir === 'desc' ? 'desc' : 'asc';
+        return { by, dir };
+      }
+    } catch (e) {}
+    return { by: 'default', dir: 'asc' };
+  }
+
+  saveGallerySortPref() {
+    try {
+      localStorage.setItem('giffu_gallery_sort', JSON.stringify({
+        by: this.gallerySortBy || 'default',
+        dir: this.gallerySortDir === 'desc' ? 'desc' : 'asc'
+      }));
+    } catch (e) {}
+  }
+
+  getGallerySortLabel() {
+    const map = {
+      default: 'Ordenar',
+      name: 'Nome',
+      date: 'Data',
+      size: 'Tamanho',
+      type: 'Tipo'
+    };
+    return map[this.gallerySortBy] || 'Ordenar';
+  }
+
+  sortGalleryFolders(folders) {
+    if (!Array.isArray(folders) || folders.length <= 1) return folders || [];
+    const by = this.gallerySortBy || 'default';
+    const dirMul = this.gallerySortDir === 'desc' ? -1 : 1;
+    const list = [...folders];
+    if (by === 'default') {
+      const hasCustom = list.some(s => typeof s.sortOrder === 'number');
+      list.sort((a, b) => {
+        if (hasCustom) {
+          const oa = typeof a.sortOrder === 'number' ? a.sortOrder : 999999;
+          const ob = typeof b.sortOrder === 'number' ? b.sortOrder : 999999;
+          if (oa !== ob) return (oa - ob) * dirMul;
+        }
+        return (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' }) * dirMul;
+      });
+      return list;
+    }
+    list.sort((a, b) => {
+      if (by === 'date') {
+        const ta = Date.parse(a.modifiedTime || a.createdTime || a.updatedAt || a.createdAt || '') || 0;
+        const tb = Date.parse(b.modifiedTime || b.createdTime || b.updatedAt || b.createdAt || '') || 0;
+        if (ta !== tb) return (ta - tb) * dirMul;
+      }
+      return (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' }) * dirMul;
+    });
+    return list;
+  }
+
+  sortGalleryItems(items) {
+    if (!Array.isArray(items) || items.length <= 1) return items || [];
+    const by = this.gallerySortBy || 'default';
+    const dirMul = this.gallerySortDir === 'desc' ? -1 : 1;
+    const list = [...items];
+    const cmpName = (a, b) => (a.title || a.fileName || a.name || '').localeCompare(b.title || b.fileName || b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' });
+
+    if (by === 'default') {
+      const hasCustom = list.some(v => typeof v.sortOrder === 'number');
+      list.sort((a, b) => {
+        if (hasCustom) {
+          const oa = typeof a.sortOrder === 'number' ? a.sortOrder : 999999;
+          const ob = typeof b.sortOrder === 'number' ? b.sortOrder : 999999;
+          if (oa !== ob) return (oa - ob) * dirMul;
+        }
+        return cmpName(a, b) * dirMul;
+      });
+      return list;
+    }
+
+    list.sort((a, b) => {
+      if (by === 'date') {
+        const ta = Date.parse(a.modifiedTime || a.createdTime || a.updatedAt || a.createdAt || '') || 0;
+        const tb = Date.parse(b.modifiedTime || b.createdTime || b.updatedAt || b.createdAt || '') || 0;
+        if (ta !== tb) return (ta - tb) * dirMul;
+      } else if (by === 'size') {
+        const sa = this.getItemEstimatedBytes(a) || 0;
+        const sb = this.getItemEstimatedBytes(b) || 0;
+        if (sa !== sb) return (sa - sb) * dirMul;
+      } else if (by === 'type') {
+        const ea = (this.getFileExtension(a) || this.getItemType(a) || '').toLowerCase();
+        const eb = (this.getFileExtension(b) || this.getItemType(b) || '').toLowerCase();
+        const tc = ea.localeCompare(eb, 'pt-BR', { sensitivity: 'base' });
+        if (tc !== 0) return tc * dirMul;
+      }
+      return cmpName(a, b) * dirMul;
+    });
+    return list;
   }
 
   loadProjectViewModes() {
@@ -7516,6 +7622,57 @@ class EntregaApp {
         </div>
 
         <div class="gallery-toolbar-right project-actions-right">
+          <!-- Botão Ordenar (todas as visualizações) -->
+          <div class="gallery-sort-dropdown-wrapper">
+            <button class="btn-secondary gallery-sort-btn ${(this.gallerySortBy !== 'default' || this.gallerySortDir === 'desc') ? 'has-active' : ''} ${this.isGallerySortOpen ? 'is-open' : ''}"
+                    id="btnGallerySortToggle"
+                    title="Ordenar pastas e arquivos"
+                    type="button">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M11 5h10M11 9h7M11 13h4"/>
+                <path d="M3 17l3 3 3-3M6 18V4"/>
+              </svg>
+              <span>${this.getGallerySortLabel()}</span>
+              ${(this.gallerySortBy !== 'default' || this.gallerySortDir === 'desc') ? `<span class="gallery-sort-dir-indicator">${this.gallerySortDir === 'desc' ? '↓' : '↑'}</span>` : ''}
+              <svg class="filter-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+
+            <div class="gallery-filter-dropdown gallery-sort-dropdown ${this.isGallerySortOpen ? 'open' : ''}" id="gallerySortDropdown">
+              <div class="gallery-filter-dropdown-header">
+                <div class="gallery-filter-dropdown-title">
+                  <span>Ordenar por</span>
+                </div>
+                <div class="gallery-sort-dir-switch" role="group" aria-label="Direção da ordenação">
+                  <button type="button" class="gallery-sort-dir-btn ${this.gallerySortDir === 'asc' ? 'active' : ''}" data-sort-dir="asc" title="Crescente">↑ Cresc.</button>
+                  <button type="button" class="gallery-sort-dir-btn ${this.gallerySortDir === 'desc' ? 'active' : ''}" data-sort-dir="desc" title="Decrescente">↓ Decresc.</button>
+                </div>
+              </div>
+
+              <div class="gallery-filter-options-list">
+                <button class="gallery-filter-opt gallery-sort-opt ${this.gallerySortBy === 'default' ? 'active' : ''}" data-sort-by="default" type="button">
+                  <div class="gallery-filter-opt-left"><span>Padrão</span></div>
+                  ${this.gallerySortBy === 'default' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? '↓' : '↑'}</span>` : ''}
+                </button>
+                <button class="gallery-filter-opt gallery-sort-opt ${this.gallerySortBy === 'name' ? 'active' : ''}" data-sort-by="name" type="button">
+                  <div class="gallery-filter-opt-left"><span>Nome</span></div>
+                  ${this.gallerySortBy === 'name' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Z–A' : 'A–Z'}</span>` : ''}
+                </button>
+                <button class="gallery-filter-opt gallery-sort-opt ${this.gallerySortBy === 'date' ? 'active' : ''}" data-sort-by="date" type="button">
+                  <div class="gallery-filter-opt-left"><span>Data de modificação</span></div>
+                  ${this.gallerySortBy === 'date' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Recentes' : 'Antigos'}</span>` : ''}
+                </button>
+                <button class="gallery-filter-opt gallery-sort-opt ${this.gallerySortBy === 'size' ? 'active' : ''}" data-sort-by="size" type="button">
+                  <div class="gallery-filter-opt-left"><span>Tamanho</span></div>
+                  ${this.gallerySortBy === 'size' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Maior' : 'Menor'}</span>` : ''}
+                </button>
+                <button class="gallery-filter-opt gallery-sort-opt ${this.gallerySortBy === 'type' ? 'active' : ''}" data-sort-by="type" type="button">
+                  <div class="gallery-filter-opt-left"><span>Tipo de arquivo</span></div>
+                  ${this.gallerySortBy === 'type' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Z–A' : 'A–Z'}</span>` : ''}
+                </button>
+              </div>
+            </div>
+          </div>
+
           <!-- Botão Filtrar -->
           ${((hasMultipleTypes || this.mediaFilter !== 'all') && allItems.length > 0) ? `
             <div class="gallery-filter-dropdown-wrapper">
@@ -8027,6 +8184,54 @@ class EntregaApp {
       if (g) this.openBatchDownloadModal(proj, g.filteredItems);
     });
 
+    // Gallery Sort Dropdown Toggle & Options
+    const galSortBtn = document.getElementById('btnGallerySortToggle');
+    const galSortDropdown = document.getElementById('gallerySortDropdown');
+
+    if (galSortBtn && galSortDropdown) {
+      galSortBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.isGallerySortOpen = !this.isGallerySortOpen;
+        if (this.isGallerySortOpen && this.isGalleryFilterOpen) {
+          this.isGalleryFilterOpen = false;
+          document.getElementById('galleryFilterDropdown')?.classList.remove('open');
+          document.getElementById('btnGalleryFilterToggle')?.classList.remove('is-open');
+        }
+        galSortDropdown.classList.toggle('open', this.isGallerySortOpen);
+        galSortBtn.classList.toggle('is-open', this.isGallerySortOpen);
+      });
+      galSortDropdown.addEventListener('click', (e) => e.stopPropagation());
+    }
+
+    container.querySelectorAll('.gallery-sort-opt').forEach(opt => {
+      opt.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nextBy = opt.getAttribute('data-sort-by') || 'default';
+        if (this.gallerySortBy === nextBy) {
+          this.gallerySortDir = this.gallerySortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          this.gallerySortBy = nextBy;
+          this.gallerySortDir = (nextBy === 'date' || nextBy === 'size') ? 'desc' : 'asc';
+        }
+        this.saveGallerySortPref();
+        this.isGallerySortOpen = false;
+        this.renderGalleryView(container);
+      });
+    });
+
+    container.querySelectorAll('.gallery-sort-dir-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nextDir = btn.getAttribute('data-sort-dir') === 'desc' ? 'desc' : 'asc';
+        if (this.gallerySortDir !== nextDir) {
+          this.gallerySortDir = nextDir;
+          this.saveGallerySortPref();
+        }
+        this.isGallerySortOpen = false;
+        this.renderGalleryView(container);
+      });
+    });
+
     // Gallery Filter Dropdown Toggle & Click Outside
     const galFilterBtn = document.getElementById('btnGalleryFilterToggle');
     const galFilterDropdown = document.getElementById('galleryFilterDropdown');
@@ -8056,14 +8261,32 @@ class EntregaApp {
             if (btn) btn.classList.remove('is-open');
           }
         }
+        if (!e.target.closest('.gallery-sort-dropdown-wrapper')) {
+          if (this.isGallerySortOpen) {
+            this.isGallerySortOpen = false;
+            const dd = document.getElementById('gallerySortDropdown');
+            const btn = document.getElementById('btnGallerySortToggle');
+            if (dd) dd.classList.remove('open');
+            if (btn) btn.classList.remove('is-open');
+          }
+        }
       });
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && this.isGalleryFilterOpen) {
-          this.isGalleryFilterOpen = false;
-          const dd = document.getElementById('galleryFilterDropdown');
-          const btn = document.getElementById('btnGalleryFilterToggle');
-          if (dd) dd.classList.remove('open');
-          if (btn) btn.classList.remove('is-open');
+        if (e.key === 'Escape') {
+          if (this.isGalleryFilterOpen) {
+            this.isGalleryFilterOpen = false;
+            const dd = document.getElementById('galleryFilterDropdown');
+            const btn = document.getElementById('btnGalleryFilterToggle');
+            if (dd) dd.classList.remove('open');
+            if (btn) btn.classList.remove('is-open');
+          }
+          if (this.isGallerySortOpen) {
+            this.isGallerySortOpen = false;
+            const dd = document.getElementById('gallerySortDropdown');
+            const btn = document.getElementById('btnGallerySortToggle');
+            if (dd) dd.classList.remove('open');
+            if (btn) btn.classList.remove('is-open');
+          }
         }
       });
     }
@@ -8256,7 +8479,11 @@ class EntregaApp {
       allItems = candidateItems.filter(item => this.matchesItemSearch(item, rawGallerySearch));
     }
 
-    const effectiveVisibleSubfolders = (isClientMosaic && !isSearching && !mosaicShowSubfolders) ? [] : subfoldersAtLevel;
+    const sortedEffectiveSubfolders = this.sortGalleryFolders((isClientMosaic && !isSearching && !mosaicShowSubfolders) ? [] : subfoldersAtLevel);
+    const effectiveVisibleSubfolders = sortedEffectiveSubfolders;
+    const sortedMosaicTabs = this.sortGalleryFolders(mosaicPersistentTabs);
+    mosaicPersistentTabs.length = 0;
+    mosaicPersistentTabs.push(...sortedMosaicTabs);
 
     const videoCount = allItems.filter(v => this.getItemType(v) === 'video').length;
     const imageCount = allItems.filter(v => this.getItemType(v) === 'image').length;
@@ -8266,7 +8493,7 @@ class EntregaApp {
     const distinctTypes = [videoCount > 0, imageCount > 0, audioCount > 0, pdfCount > 0, fileCount > 0].filter(Boolean).length;
     const hasMultipleTypes = distinctTypes > 1;
 
-    const filteredItems = allItems.filter(item => {
+    const filteredItems = this.sortGalleryItems(allItems.filter(item => {
       const type = this.getItemType(item);
       if (this.mediaFilter === 'video') return type === 'video';
       if (this.mediaFilter === 'image') return type === 'image';
@@ -8274,7 +8501,7 @@ class EntregaApp {
       if (this.mediaFilter === 'pdf') return type === 'pdf';
       if (this.mediaFilter === 'file') return type === 'archive' || type === 'file';
       return true;
-    });
+    }));
 
     const totalSelectable = effectiveVisibleSubfolders.length + filteredItems.length;
     const selectedFoldersCount = this.selectedFolderIds ? this.selectedFolderIds.size : 0;
@@ -8707,6 +8934,13 @@ class EntregaApp {
         subfoldersHtml = this.buildMosaicFoldersBarHtml(subfoldersAtLevel, proj, gData.currentLocationFolderId, false);
       } else {
         const canAdminReorderSubs = !this.isClientMode && !this.isSelectionMode && !isSearching;
+        const isSharedWithMeGrid = Boolean(
+          !this.isClientMode &&
+          proj._isLiveCloud &&
+          this.cloudBrowseState &&
+          this.cloudBrowseState.section === 'shared' &&
+          (!gData.currentLocationFolderId || gData.currentLocationFolderId === 'root')
+        );
         subfoldersHtml = `
           <div class="subfolders-section">
             <div class="subfolders-grid">
@@ -8731,13 +8965,14 @@ class EntregaApp {
                 } else {
                   countStr = 'Vazia';
                 }
+                const sharedEmail = isSharedWithMeGrid ? (sub.sharedByEmail || '') : '';
                 const isFolderSelected = this.isSelectionMode && this.selectedFolderIds && this.selectedFolderIds.has(sub.id);
                 const unresolvedInSub = isLiveCloudSub ? 0 : this.getUnresolvedCommentsCountForFolder(proj, sub.id);
                 const subCode = subLinkedInfo ? subLinkedInfo.code : (sub.customUrl || sub.shortCode || sub.id);
                 const subHasLink = !isLiveCloudSub || Boolean(subLinkedInfo);
 
                 return `
-                  <div class="subfolder-card ${isFolderSelected ? 'selected-for-batch' : ''}" data-folder-id="${sub.id}" data-account-id="${this.escapeHtml(sub.accountId || proj.accountId || 'primary-google')}" ${(canAdminReorderSubs || (!this.isClientMode && !this.isSelectionMode)) ? 'draggable="true"' : ''} title="${this.isSelectionMode ? (isFolderSelected ? 'Desmarcar pasta ' + sub.name : 'Selecionar pasta ' + sub.name) : 'Abrir pasta ' + sub.name}">
+                  <div class="subfolder-card ${sharedEmail ? 'is-shared-with-me-card' : ''} ${isFolderSelected ? 'selected-for-batch' : ''}" data-folder-id="${sub.id}" data-account-id="${this.escapeHtml(sub.accountId || proj.accountId || 'primary-google')}" ${(canAdminReorderSubs || (!this.isClientMode && !this.isSelectionMode)) ? 'draggable="true"' : ''} title="${this.isSelectionMode ? (isFolderSelected ? 'Desmarcar pasta ' + sub.name : 'Selecionar pasta ' + sub.name) : ('Abrir pasta ' + this.escapeHtml(sub.name) + (sharedEmail ? ' (' + this.escapeHtml(sharedEmail) + ')' : ''))}">
                     ${this.isSelectionMode ? `
                       <div class="subfolder-checkbox-container ${isFolderSelected ? 'checked' : ''}" data-folder-id="${sub.id}" title="${isFolderSelected ? 'Desmarcar' : 'Selecionar'}">
                         ${isFolderSelected ? `
@@ -8750,6 +8985,7 @@ class EntregaApp {
                     </div>
                     <div class="subfolder-info">
                       <span class="subfolder-name" title="${this.escapeHtml(sub.name)}">${this.escapeHtml(sub.name)}</span>
+                      ${sharedEmail ? `<span class="subfolder-shared-email" title="${this.escapeHtml(sharedEmail)}">${this.escapeHtml(sharedEmail)}</span>` : ''}
                       ${countStr ? `<span class="subfolder-count">${this.escapeHtml(countStr)}</span>` : ''}
                     </div>
                     <div class="subfolder-actions">
@@ -9522,25 +9758,9 @@ class EntregaApp {
         items = items.filter(v => activeProjectMatch.matchingVideoIds.has(v.id));
       }
 
-      // Ordenação: preserva a ordem definida pelo administrador (sortOrder) ou alfabética como fallback
-      const hasFolderCustomOrder = subfolders.some(s => typeof s.sortOrder === 'number');
-      const hasItemCustomOrder = items.some(v => typeof v.sortOrder === 'number');
-      subfolders.sort((a, b) => {
-        if (hasFolderCustomOrder) {
-          const oa = typeof a.sortOrder === 'number' ? a.sortOrder : 999999;
-          const ob = typeof b.sortOrder === 'number' ? b.sortOrder : 999999;
-          if (oa !== ob) return oa - ob;
-        }
-        return (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' });
-      });
-      items.sort((a, b) => {
-        if (hasItemCustomOrder) {
-          const oa = typeof a.sortOrder === 'number' ? a.sortOrder : 999999;
-          const ob = typeof b.sortOrder === 'number' ? b.sortOrder : 999999;
-          if (oa !== ob) return oa - ob;
-        }
-        return (a.title || a.fileName || '').localeCompare(b.title || b.fileName || '', 'pt-BR', { numeric: true, sensitivity: 'base' });
-      });
+      // Ordenação universal (respeita o botão Ordenar em todas as visualizações)
+      subfolders = this.sortGalleryFolders(subfolders);
+      items = this.sortGalleryItems(items);
 
       // Próxima pasta selecionada na trilha
       const nextActiveFolderId = trailFolderIds[fIdx + 1] || null;

@@ -1009,7 +1009,7 @@ app.get('/api/cloud/accounts/:accountId/folder-files', requireAuthor, async (req
       return res.status(400).json({ error: 'Download direto de pasta disponível para contas Google Drive.' });
     }
     const driveLink = `https://drive.google.com/drive/folders/${folderId}`;
-    const mirrored = await driveApi.mirrorFolder(driveCtx, driveLink, classifyResolution);
+    const mirrored = await driveApi.mirrorFolder(driveCtx, driveLink, classifyResolution, { allowReadOnly: true });
     const videos = (mirrored.videos || []).map(v => {
       const item = { ...v, accountId: account.id };
       if (account.id && account.id !== 'primary-google') {
@@ -3927,7 +3927,7 @@ async function handleDownloadZip(req, res) {
 
       let rootName = (req.query.name && String(req.query.name).trim()) || 'Download';
       for (const fid of folderIdsToScan) {
-        const mirrored = await driveApi.mirrorFolder(driveCtx, `https://drive.google.com/drive/folders/${fid}`, classifyResolution);
+        const mirrored = await driveApi.mirrorFolder(driveCtx, `https://drive.google.com/drive/folders/${fid}`, classifyResolution, { allowReadOnly: true });
         if (folderIdsToScan.length === 1 && mirrored.folderName) {
           rootName = mirrored.folderName;
         }

@@ -5095,6 +5095,82 @@ body.video-fullscreen-active .mobile-portrait-guard {
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
 }
 
+.subfolder-card.is-shared-with-me-card {
+  padding: 14px 15px;
+  min-height: 62px;
+}
+
+.subfolder-shared-email {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted, #64748B);
+  opacity: 0.88;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.gallery-sort-dropdown-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.gallery-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gallery-sort-btn.has-active {
+  border-color: var(--brand-orange);
+  color: var(--brand-orange);
+}
+
+.gallery-sort-dir-indicator {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.gallery-sort-dropdown {
+  min-width: 240px;
+}
+
+.gallery-sort-dir-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--bg-tertiary, rgba(255, 255, 255, 0.06));
+  border-radius: 6px;
+  padding: 2px;
+}
+
+.gallery-sort-dir-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.gallery-sort-dir-btn.active {
+  background: var(--brand-orange);
+  color: #fff;
+}
+
+.gallery-sort-check {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brand-orange);
+}
+
 .subfolder-icon-wrap {
   display: flex;
   align-items: center;

@@ -13564,6 +13564,9 @@ class EntregaApp {
       hasSelection = (this.selectedMediaIds && this.selectedMediaIds.size > 0) || (this.selectedFolderIds && this.selectedFolderIds.size > 0);
       targetItems = this.getSelectedItems(proj, allItems);
       targetFolderId = this.currentFolderId || (this.isClientMode ? this.scopedFolderId : null);
+      if (!targetFolderId && proj && proj._isLiveCloud && proj.driveFolderId && proj.driveFolderId !== 'root' && proj.driveFolderId !== 'shared_drives') {
+        targetFolderId = proj.driveFolderId;
+      }
     }
 
     // Para pastas live do Drive (incluindo "Compartilhados comigo"), carrega recursivamente os arquivos para download SEM precisar criar link
@@ -13703,8 +13706,10 @@ class EntregaApp {
           }
         } else if (!customTarget && this.gallerySearchQuery && this.gallerySearchQuery.trim()) {
           params.push(`items=${targetItems.map(idOf).join(',')}`);
+        } else if (isLiveProj && (!targetFolderId || targetFolderId === 'root' || targetFolderId === 'shared_drives')) {
+          params.push(`items=${targetItems.map(idOf).join(',')}`);
         }
-        if (targetFolderId) {
+        if (targetFolderId && targetFolderId !== 'root' && targetFolderId !== 'shared_drives') {
           params.push(`folder=${encodeURIComponent(targetFolderId)}`);
         }
         if (isLiveProj && displayProjectName) {

@@ -179,6 +179,64 @@ body {
   gap: 16px;
 }
 
+.header-accounts-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.header-account-icon-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  opacity: 0.78;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.header-account-icon-btn:hover,
+.header-account-icon-btn.is-active {
+  opacity: 1;
+  color: var(--text-primary);
+  background: var(--bg-tertiary, rgba(128, 128, 128, 0.12));
+}
+
+.header-account-icon-btn[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--bg-secondary, #1c1c20);
+  color: var(--text-primary, #f5f5f5);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  font-family: 'Outfit', sans-serif;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-3px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  z-index: 1200;
+}
+
+.header-account-icon-btn[data-tooltip]:hover::after,
+.header-account-icon-btn[data-tooltip]:focus-visible::after {
+  opacity: 1;
+  transform: translateY(0);
+}
+
 .header-mode-tag {
   font-size: 14px;
   font-weight: 500;

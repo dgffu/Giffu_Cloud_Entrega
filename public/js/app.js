@@ -4289,13 +4289,41 @@ class EntregaApp {
         </div>
       `;
 
+      const connectedAccounts = this.getAllConnectedAccounts();
+      const activeAccId = this.cloudBrowseState && this.cloudBrowseState.accountId;
+      const accountsIconsHtml = connectedAccounts.map(acc => {
+        const label = acc.email || acc.name || acc.provider || 'Conta conectada';
+        const isAct = Boolean(activeAccId && activeAccId === acc.id);
+        return `
+          <button type="button"
+                  class="header-account-icon-btn ${isAct ? 'is-active' : ''}"
+                  data-header-account-id="${this.escapeHtml(acc.id)}"
+                  data-tooltip="${this.escapeHtml(label)}"
+                  aria-label="${this.escapeHtml(label)}">
+            ${this.getHeaderMonoProviderIconSvg(acc.provider)}
+          </button>
+        `;
+      }).join('');
+
       headerRight.innerHTML = `
         <div class="author-header-group">
-          <span class="header-mode-tag">Versão Autor</span>
+          <div class="header-accounts-strip" id="headerAccountsStrip" aria-label="Contas conectadas">
+            ${accountsIconsHtml}
+          </div>
           <div class="sync-queue-mount" id="syncQueueMount"></div>
           <div class="notifications-bell-mount" id="notificationsBellMount"></div>
         </div>
       `;
+
+      headerRight.querySelectorAll('.header-account-icon-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const accId = btn.getAttribute('data-header-account-id');
+          if (accId) {
+            this.openCloudFolder(accId, 'root', { section: 'my_drive' });
+          }
+        });
+      });
     }
 
     const bellMount = document.getElementById('notificationsBellMount');
@@ -5038,6 +5066,27 @@ class EntregaApp {
   // =========================================================================
   // AirExplorer Direct Account Mirroring, Streaming & Category Bookmarks
   // =========================================================================
+
+  getHeaderMonoProviderIconSvg(provider) {
+    const p = String(provider || 'google').toLowerCase();
+    if (p === 'google' || p === 'gdrive' || p === 'google_drive') {
+      // Google Drive minimalist monochrome mark
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 3.5h7l6 10.5-3.5 6H6l-3.5-6 6-10.5z"/><path d="M12 3.5l6 10.5H6l6-10.5z" fill="currentColor" fill-opacity="0.14" stroke="none"/><line x1="8.5" y1="3.5" x2="15.5" y2="15.5"/><line x1="2.5" y1="14" x2="21.5" y2="14"/><line x1="15.5" y1="3.5" x2="6" y2="20"/></svg>';
+    }
+    if (p === 'dropbox') {
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6.5 3L1 6.6l5.5 3.6L12 6.6 6.5 3zm11 0L12 6.6l5.5 3.6L23 6.6 17.5 3zM1 13.8l5.5 3.6L12 13.8l-5.5-3.6L1 13.8zm16.5-3.6L12 13.8l5.5 3.6 5.5-3.6-5.5-3.6zM12 15.1l-5.5 3.6-1.6-1v1.4L12 22l7.1-2.9v-1.4l-1.6 1L12 15.1z"/></svg>';
+    }
+    if (p === 'onedrive') {
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 18h11a4 4 0 0 0 .8-7.92A5.5 5.5 0 0 0 7.7 8.4 4.5 4.5 0 0 0 6.5 18z"/></svg>';
+    }
+    if (p === 'box') {
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>';
+    }
+    if (p === 'icloud') {
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>';
+    }
+    return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>';
+  }
 
   getAllConnectedAccounts() {
     const list = [];

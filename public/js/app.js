@@ -1876,6 +1876,17 @@ class EntregaApp {
     return item.type || 'file';
   }
 
+  isTransparentMediaItem(item) {
+    if (!item) return false;
+    if (item.isAlpha === true) return true;
+    const ext = (this.getFileExtension(item) || '').replace(/^\./, '').toLowerCase();
+    const mime = String(item.mimeType || '').toLowerCase();
+    if (['png', 'svg', 'webp', 'gif', 'ico', 'psd', 'ai'].includes(ext)) return true;
+    if (item.subType === 'psd' || item.subType === 'ai') return true;
+    if (['image/png', 'image/svg+xml', 'image/webp', 'image/gif', 'image/x-icon'].includes(mime)) return true;
+    return false;
+  }
+
   isPhotoItem(item) {
     if (!item) return false;
     if (this.getItemType(item) !== 'image') return false;
@@ -10033,7 +10044,7 @@ class EntregaApp {
                 <span style="font-size: 12px; color: var(--text-muted); margin-top: 8px;">Protegido por senha</span>
               </div>
             ` : (isImage || isPdf ? `
-              <img class="macos-preview-thumb" src="${previewItem.thumbnailUrl || (previewItem.driveFileId ? `/api/stream/preview?drive=${previewItem.driveFileId}&size=600` : previewItem.url)}" alt="${this.escapeHtml(this.getDisplayTitle(previewItem))}" decoding="async" onerror="window.handleMediaThumbError && window.handleMediaThumbError(this, '${previewItem.driveFileId || ''}', '${previewItem.url || ''}')" />
+              <img class="macos-preview-thumb ${this.isTransparentMediaItem(previewItem) ? 'alpha-checkerboard-bg' : ''}" src="${(this.isTransparentMediaItem(previewItem) && previewItem.url && !['psd','ai'].includes((this.getFileExtension(previewItem)||'').replace(/^\./,'').toLowerCase())) ? previewItem.url : (previewItem.thumbnailUrl || (previewItem.driveFileId ? `/api/stream/preview?drive=${previewItem.driveFileId}&size=600` : previewItem.url))}" alt="${this.escapeHtml(this.getDisplayTitle(previewItem))}" decoding="async" onerror="window.handleMediaThumbError && window.handleMediaThumbError(this, '${previewItem.driveFileId || ''}', '${previewItem.url || ''}')" />
             ` : (isAudio ? `
               <div class="macos-preview-audio-disc">
                 <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -12058,6 +12069,8 @@ class EntregaApp {
 
     const lowerExt = ext.toLowerCase();
     const isDesignFile = lowerExt === 'psd' || lowerExt === 'ai' || vid.subType === 'psd' || vid.subType === 'ai';
+    const isTransparent = this.isTransparentMediaItem(vid);
+    const isAlphaRaster = ['png', 'svg', 'webp', 'gif', 'ico'].includes(lowerExt);
     const isTextLike = ['txt', 'md', 'json', 'csv', 'xml', 'srt', 'vtt', 'log', 'yaml', 'yml', 'ini', 'env', 'js', 'ts', 'css', 'html'].includes(lowerExt);
     const isNonBrowserRawImage = ['heic', 'heif', 'tif', 'tiff', 'raw', 'cr2', 'nef', 'arw', 'dng'].includes(lowerExt);
 
@@ -12068,13 +12081,16 @@ class EntregaApp {
         <iframe class="macos-ql-pdf" src="${pdfSrc}" title="${this.escapeHtml(displayName)}"></iframe>
       `;
     } else if (itemType === 'image' && !isDesignFile) {
-      const fastSrc = vid.driveFileId
-        ? `/api/stream/preview?drive=${encodeURIComponent(vid.driveFileId)}&size=1600${vid.accountId && vid.accountId !== 'primary-google' ? `&accountId=${encodeURIComponent(vid.accountId)}` : ''}`
-        : (vid.previewUrl || vid.url || '');
+      // Para PNG/SVG/WEBP/GIF preserva transparência real usando o stream original sobre o tablado quadriculado
+      const fastSrc = (isAlphaRaster && vid.url)
+        ? vid.url
+        : (vid.driveFileId
+          ? `/api/stream/preview?drive=${encodeURIComponent(vid.driveFileId)}&size=1600${vid.accountId && vid.accountId !== 'primary-google' ? `&accountId=${encodeURIComponent(vid.accountId)}` : ''}`
+          : (vid.previewUrl || vid.url || ''));
       const fallbackSrc = isNonBrowserRawImage ? '' : (vid.url || '');
       stage.innerHTML = `
         <div class="macos-ql-loading" id="qlImgLoader"><div class="cloud-pretty-spinner"></div></div>
-        <img class="macos-ql-image" src="${fastSrc}" alt="${this.escapeHtml(displayName)}" />
+        <img class="macos-ql-image ${isTransparent ? 'alpha-checkerboard-bg' : ''}" src="${fastSrc}" alt="${this.escapeHtml(displayName)}" />
       `;
       const img = stage.querySelector('.macos-ql-image');
       const loader = stage.querySelector('#qlImgLoader');
@@ -12104,7 +12120,7 @@ class EntregaApp {
         : (this.getItemThumbnailSrc(vid) || '');
       stage.innerHTML = `
         <div class="macos-ql-loading" id="qlImgLoader"><div class="cloud-pretty-spinner"></div></div>
-        <img class="macos-ql-image" src="${previewSrc}" alt="${this.escapeHtml(displayName)}" />
+        <img class="macos-ql-image alpha-checkerboard-bg" src="${previewSrc}" alt="${this.escapeHtml(displayName)}" />
       `;
       const img = stage.querySelector('.macos-ql-image');
       const loader = stage.querySelector('#qlImgLoader');
@@ -12126,7 +12142,7 @@ class EntregaApp {
     } else if (itemType === 'video') {
       const poster = this.getItemThumbnailSrc(vid) || '';
       stage.innerHTML = `
-        <video class="macos-ql-video" src="${vid.url}" ${poster ? `poster="${poster}"` : ''} controls autoplay playsinline preload="auto"></video>
+        <video class="macos-ql-video ${vid.isAlpha ? 'alpha-checkerboard-bg' : ''}" src="${vid.url}" ${poster ? `poster="${poster}"` : ''} controls autoplay playsinline preload="auto"></video>
       `;
     } else if (itemType === 'audio') {
       stage.innerHTML = `
@@ -12610,7 +12626,7 @@ class EntregaApp {
 
       // Photo Lightbox & Viewer
       playerMount.innerHTML = `
-        <div class="custom-image-wrapper ${instantThumbSrc ? 'has-instant-thumb' : 'is-loading-photo'}" id="customImageWrapper">
+        <div class="custom-image-wrapper ${instantThumbSrc ? 'has-instant-thumb' : 'is-loading-photo'} ${this.isTransparentMediaItem(vid) ? 'alpha-checkerboard-bg' : ''}" id="customImageWrapper">
           <div class="player-top-badge" id="photoTopBadge" style="opacity: 1; visibility: visible; display: flex; gap: 8px; align-items: center;">
             ${hasMultiplePhotos ? `<span id="photoIndexBadge" class="photo-index-pill">${photoIndex >= 0 ? photoIndex + 1 : 1} / ${photos.length}</span>` : ''}
             <span id="photoQualityLabel">${initialDims}</span>

@@ -5149,12 +5149,17 @@ body.video-fullscreen-active .mobile-portrait-guard {
 }
 
 .gallery-sort-dir-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 24px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 7px;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 0 6px;
   border-radius: 4px;
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease;

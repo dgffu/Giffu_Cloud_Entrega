@@ -1336,7 +1336,7 @@ class EntregaApp {
       const raw = localStorage.getItem('giffu_gallery_sort');
       if (raw) {
         const parsed = JSON.parse(raw);
-        const validBy = ['default', 'name', 'date', 'size', 'type'];
+        const validBy = ['default', 'name', 'date', 'size', 'type', 'owner'];
         const by = validBy.includes(parsed?.by) ? parsed.by : 'default';
         const dir = parsed?.dir === 'desc' ? 'desc' : 'asc';
         return { by, dir };
@@ -1354,20 +1354,38 @@ class EntregaApp {
     } catch (e) {}
   }
 
+  isSharedWithMeActive() {
+    return Boolean(
+      !this.isClientMode &&
+      this.selectedProject &&
+      this.selectedProject._isLiveCloud &&
+      this.cloudBrowseState &&
+      this.cloudBrowseState.section === 'shared'
+    );
+  }
+
+  getEffectiveGallerySortBy() {
+    if (this.gallerySortBy === 'owner' && !this.isSharedWithMeActive()) {
+      return 'default';
+    }
+    return this.gallerySortBy || 'default';
+  }
+
   getGallerySortLabel() {
     const map = {
       default: 'Ordenar',
       name: 'Nome',
       date: 'Data',
       size: 'Tamanho',
-      type: 'Tipo'
+      type: 'Tipo',
+      owner: 'Proprietário'
     };
-    return map[this.gallerySortBy] || 'Ordenar';
+    return map[this.getEffectiveGallerySortBy()] || 'Ordenar';
   }
 
   sortGalleryFolders(folders) {
     if (!Array.isArray(folders) || folders.length <= 1) return folders || [];
-    const by = this.gallerySortBy || 'default';
+    const by = this.getEffectiveGallerySortBy();
     const dirMul = this.gallerySortDir === 'desc' ? -1 : 1;
     const list = [...folders];
     if (by === 'default') {
@@ -1391,6 +1409,14 @@ class EntregaApp {
         const sa = Number(a.totalSizeBytes) || 0;
         const sb = Number(b.totalSizeBytes) || 0;
         if (sa !== sb) return (sa - sb) * dirMul;
+      } else if (by === 'owner') {
+        const oa = String(a.sharedByEmail || a.sharedByName || '').trim();
+        const ob = String(b.sharedByEmail || b.sharedByName || '').trim();
+        if (oa !== ob) {
+          if (!oa) return 1;
+          if (!ob) return -1;
+          return oa.localeCompare(ob, 'pt-BR', { sensitivity: 'base' }) * dirMul;
+        }
       }
       return (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' }) * dirMul;
     });
@@ -1399,7 +1425,7 @@ class EntregaApp {
 
   sortGalleryItems(items) {
     if (!Array.isArray(items) || items.length <= 1) return items || [];
-    const by = this.gallerySortBy || 'default';
+    const by = this.getEffectiveGallerySortBy();
     const dirMul = this.gallerySortDir === 'desc' ? -1 : 1;
     const list = [...items];
     const cmpName = (a, b) => (a.title || a.fileName || a.name || '').localeCompare(b.title || b.fileName || b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' });
@@ -1431,6 +1457,14 @@ class EntregaApp {
         const eb = (this.getFileExtension(b) || this.getItemType(b) || '').toLowerCase();
         const tc = ea.localeCompare(eb, 'pt-BR', { sensitivity: 'base' });
         if (tc !== 0) return tc * dirMul;
+      } else if (by === 'owner') {
+        const oa = String(a.sharedByEmail || a.sharedByName || '').trim();
+        const ob = String(b.sharedByEmail || b.sharedByName || '').trim();
+        if (oa !== ob) {
+          if (!oa) return 1;
+          if (!ob) return -1;
+          return oa.localeCompare(ob, 'pt-BR', { sensitivity: 'base' }) * dirMul;
+        }
       }
       return cmpName(a, b) * dirMul;
     });
@@ -7628,7 +7662,7 @@ class EntregaApp {
         <div class="gallery-toolbar-right project-actions-right">
           <!-- Botão Ordenar (todas as visualizações) -->
           <div class="gallery-sort-dropdown-wrapper">
-            <button class="btn-secondary gallery-sort-btn ${(this.gallerySortBy !== 'default' || this.gallerySortDir === 'desc') ? 'has-active' : ''} ${this.isGallerySortOpen ? 'is-open' : ''}"
+            <button class="btn-secondary gallery-sort-btn ${(this.getEffectiveGallerySortBy() !== 'default' || this.gallerySortDir === 'desc') ? 'has-active' : ''} ${this.isGallerySortOpen ? 'is-open' : ''}"
                     id="btnGallerySortToggle"
                     title="Ordenar pastas e arquivos"
                     type="button">
@@ -7637,7 +7671,7 @@ class EntregaApp {
                 <path d="M3 17l3 3 3-3M6 18V4"/>
               </svg>
               <span>${this.getGallerySortLabel()}</span>
-              ${(this.gallerySortBy !== 'default' || this.gallerySortDir === 'desc') ? `<span class="gallery-sort-dir-indicator">${this.gallerySortDir === 'desc' ? '↓' : '↑'}</span>` : ''}
+              ${(this.getEffectiveGallerySortBy() !== 'default' || this.gallerySortDir === 'desc') ? `<span class="gallery-sort-dir-indicator">${this.gallerySortDir === 'desc' ? '↓' : '↑'}</span>` : ''}
               <svg class="filter-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
 
@@ -7647,31 +7681,37 @@ class EntregaApp {
                   <span>Ordenar por</span>
                 </div>
                 <div class="gallery-sort-dir-switch" role="group" aria-label="Direção da ordenação">
-                  <button type="button" class="gallery-sort-dir-btn ${this.gallerySortDir === 'asc' ? 'active' : ''}" data-sort-dir="asc" title="Crescente">↑ Cresc.</button>
-                  <button type="button" class="gallery-sort-dir-btn ${this.gallerySortDir === 'desc' ? 'active' : ''}" data-sort-dir="desc" title="Decrescente">↓ Decresc.</button>
+                  <button type="button" class="gallery-sort-dir-btn ${this.gallerySortDir === 'asc' ? 'active' : ''}" data-sort-dir="asc" title="Crescente" aria-label="Crescente">↑</button>
+                  <button type="button" class="gallery-sort-dir-btn ${this.gallerySortDir === 'desc' ? 'active' : ''}" data-sort-dir="desc" title="Decrescente" aria-label="Decrescente">↓</button>
                 </div>
               </div>
 
               <div class="gallery-filter-options-list">
-                <button class="gallery-filter-opt gallery-sort-opt ${this.gallerySortBy === 'default' ? 'active' : ''}" data-sort-by="default" type="button">
+                <button class="gallery-filter-opt gallery-sort-opt ${this.getEffectiveGallerySortBy() === 'default' ? 'active' : ''}" data-sort-by="default" type="button">
                   <div class="gallery-filter-opt-left"><span>Padrão</span></div>
-                  ${this.gallerySortBy === 'default' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? '↓' : '↑'}</span>` : ''}
+                  ${this.getEffectiveGallerySortBy() === 'default' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? '↓' : '↑'}</span>` : ''}
                 </button>
-                <button class="gallery-filter-opt gallery-sort-opt ${this.gallerySortBy === 'name' ? 'active' : ''}" data-sort-by="name" type="button">
+                <button class="gallery-filter-opt gallery-sort-opt ${this.getEffectiveGallerySortBy() === 'name' ? 'active' : ''}" data-sort-by="name" type="button">
                   <div class="gallery-filter-opt-left"><span>Nome</span></div>
-                  ${this.gallerySortBy === 'name' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Z–A' : 'A–Z'}</span>` : ''}
+                  ${this.getEffectiveGallerySortBy() === 'name' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Z–A' : 'A–Z'}</span>` : ''}
                 </button>
-                <button class="gallery-filter-opt gallery-sort-opt ${this.gallerySortBy === 'date' ? 'active' : ''}" data-sort-by="date" type="button">
+                ${this.isSharedWithMeActive() ? `
+                <button class="gallery-filter-opt gallery-sort-opt ${this.getEffectiveGallerySortBy() === 'owner' ? 'active' : ''}" data-sort-by="owner" type="button">
+                  <div class="gallery-filter-opt-left"><span>Proprietário</span></div>
+                  ${this.getEffectiveGallerySortBy() === 'owner' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Z–A' : 'A–Z'}</span>` : ''}
+                </button>
+                ` : ''}
+                <button class="gallery-filter-opt gallery-sort-opt ${this.getEffectiveGallerySortBy() === 'date' ? 'active' : ''}" data-sort-by="date" type="button">
                   <div class="gallery-filter-opt-left"><span>Data de modificação</span></div>
-                  ${this.gallerySortBy === 'date' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Recentes' : 'Antigos'}</span>` : ''}
+                  ${this.getEffectiveGallerySortBy() === 'date' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Recentes' : 'Antigos'}</span>` : ''}
                 </button>
-                <button class="gallery-filter-opt gallery-sort-opt ${this.gallerySortBy === 'size' ? 'active' : ''}" data-sort-by="size" type="button">
+                <button class="gallery-filter-opt gallery-sort-opt ${this.getEffectiveGallerySortBy() === 'size' ? 'active' : ''}" data-sort-by="size" type="button">
                   <div class="gallery-filter-opt-left"><span>Tamanho</span></div>
-                  ${this.gallerySortBy === 'size' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Maior' : 'Menor'}</span>` : ''}
+                  ${this.getEffectiveGallerySortBy() === 'size' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Maior' : 'Menor'}</span>` : ''}
                 </button>
-                <button class="gallery-filter-opt gallery-sort-opt ${this.gallerySortBy === 'type' ? 'active' : ''}" data-sort-by="type" type="button">
+                <button class="gallery-filter-opt gallery-sort-opt ${this.getEffectiveGallerySortBy() === 'type' ? 'active' : ''}" data-sort-by="type" type="button">
                   <div class="gallery-filter-opt-left"><span>Tipo de arquivo</span></div>
-                  ${this.gallerySortBy === 'type' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Z–A' : 'A–Z'}</span>` : ''}
+                  ${this.getEffectiveGallerySortBy() === 'type' ? `<span class="gallery-sort-check">${this.gallerySortDir === 'desc' ? 'Z–A' : 'A–Z'}</span>` : ''}
                 </button>
               </div>
             </div>

@@ -9209,7 +9209,9 @@ class EntregaApp {
           textMatches(v.name) ||
           textMatches(v.folderPath) ||
           textMatches(v.notes) ||
-          textMatches(v.clientName)
+          textMatches(v.clientName) ||
+          textMatches(v.sharedByEmail) ||
+          textMatches(v.sharedByName)
         );
         if (isVideoMatch) {
           matchingVideoIds.add(v.id);
@@ -9218,7 +9220,12 @@ class EntregaApp {
 
       const directlyMatchedFolderIds = new Set();
       (p.folders || []).forEach(f => {
-        if (textMatches(f.name) || textMatches(f.path)) {
+        if (
+          textMatches(f.name) ||
+          textMatches(f.path) ||
+          textMatches(f.sharedByEmail) ||
+          textMatches(f.sharedByName)
+        ) {
           directlyMatchedFolderIds.add(f.id);
         }
       });

@@ -58,7 +58,7 @@ async function driveGet(readDB, pathAndQuery) {
   return res.json;
 }
 
-const FILE_FIELDS = 'id,name,mimeType,size,parents,hasThumbnail,thumbnailLink,ownedByMe,owners(emailAddress,me),capabilities(canEdit,canAddChildren),videoMediaMetadata(width,height,durationMillis),imageMediaMetadata(width,height,rotation),shortcutDetails(targetId,targetMimeType)';
+const FILE_FIELDS = 'id,name,mimeType,size,parents,hasThumbnail,thumbnailLink,ownedByMe,owners(emailAddress,me),sharingUser(emailAddress,displayName),capabilities(canEdit,canAddChildren),videoMediaMetadata(width,height,durationMillis),imageMediaMetadata(width,height,rotation),shortcutDetails(targetId,targetMimeType)';
 
 async function getItem(readDB, id) {
   if (id === 'root') {
@@ -150,6 +150,9 @@ async function streamListChildren(readDB, folderId = 'root', { section = 'my_dri
       }
 
       if (isFolderMime(effectiveMime)) {
+        const sharedByEmail = (raw.sharingUser && raw.sharingUser.emailAddress)
+          || (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].emailAddress)
+          || '';
         chunkFolders.push({
           id: effectiveId,
           name: childName,
@@ -157,6 +160,7 @@ async function streamListChildren(readDB, folderId = 'root', { section = 'my_dri
           path: childName,
           accountId,
           ownedByMe: Boolean(raw.ownedByMe),
+          sharedByEmail,
           canEdit: Boolean(raw.capabilities && (raw.capabilities.canEdit || raw.capabilities.canAddChildren))
         });
       } else if (!isGoogleDocOrNative(effectiveMime)) {
@@ -217,7 +221,10 @@ async function searchDriveItems(readDB, queryText, { folderId = null, classifyRe
     if (!childName || childName.startsWith('.') || childName.toLowerCase() === 'zomments' || childName.toLowerCase() === '.cloud_stream') continue;
     const parentRef = (Array.isArray(raw.parents) && raw.parents[0]) || folderId || 'root';
     if (isFolderMime(raw.mimeType)) {
-      folders.push({ id: raw.id, name: childName, parentId: parentRef, path: childName, accountId });
+      const sharedByEmail = (raw.sharingUser && raw.sharingUser.emailAddress)
+        || (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].emailAddress)
+        || '';
+      folders.push({ id: raw.id, name: childName, parentId: parentRef, path: childName, accountId, sharedByEmail });
     } else if (!isGoogleDocOrNative(raw.mimeType)) {
       const formatted = formatDriveItem(raw, parentRef, '', classifyResolution);
       formatted.accountId = accountId;

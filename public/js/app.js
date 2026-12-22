@@ -9548,6 +9548,13 @@ class EntregaApp {
         colName = fObj ? fObj.name : 'Pasta';
       }
 
+      // Exclusivamente na coluna raiz de "Compartilhados comigo"
+      const isSharedWithMeColumn = Boolean(
+        this.cloudBrowseState &&
+        this.cloudBrowseState.section === 'shared' &&
+        colFolderId === rootFolderId
+      );
+
       return `
         <div class="macos-column macos-col-type-folder" data-col-index="${colIndex}" data-folder-id="${colFolderId || 'root'}" data-col-type="folders">
           <div class="macos-column-header">
@@ -9586,15 +9593,16 @@ class EntregaApp {
               const unresolvedInSub = this.getUnresolvedCommentsCountForFolder(effectiveProj, sub.id);
               const isSubProtected = this.isFolderPasswordProtected(sub, effectiveProj);
               const isSubLocked = this.isFolderLockedForClient(sub, effectiveProj);
+              const sharedEmail = isSharedWithMeColumn ? (sub.sharedByEmail || '') : '';
 
               return `
-                <div class="macos-col-item macos-col-folder ${folderItemClass} ${isFolderBatchSelected ? 'selected-for-batch' : ''}" 
+                <div class="macos-col-item macos-col-folder ${isSharedWithMeColumn ? 'is-shared-with-me-row' : ''} ${folderItemClass} ${isFolderBatchSelected ? 'selected-for-batch' : ''}" 
                      data-folder-id="${sub.id}" 
                      data-col-index="${colIndex}"
                      role="option"
                      aria-selected="${folderItemClass === 'active' ? 'true' : 'false'}"
                      tabindex="-1"
-                     title="${this.isSelectionMode ? (isFolderBatchSelected ? 'Desmarcar pasta: ' + sub.name : 'Selecionar pasta: ' + sub.name) : 'Abrir pasta: ' + this.escapeHtml(sub.name)}">
+                     title="${this.isSelectionMode ? (isFolderBatchSelected ? 'Desmarcar pasta: ' + sub.name : 'Selecionar pasta: ' + sub.name) : ('Abrir pasta: ' + this.escapeHtml(sub.name) + (sharedEmail ? ' (' + this.escapeHtml(sharedEmail) + ')' : ''))}">
                   <div class="macos-col-item-left">
                     ${this.isSelectionMode ? `
                       <div class="macos-col-checkbox ${isFolderBatchSelected ? 'checked' : ''}" data-folder-id="${sub.id}" title="${isFolderBatchSelected ? 'Desmarcar' : 'Selecionar'}">
@@ -9606,7 +9614,12 @@ class EntregaApp {
                     <svg class="macos-col-icon folder-icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="${sub.color ? `color: ${sub.color}; fill: ${sub.color};` : ''}">
                       <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
                     </svg>
-                    <span class="macos-col-name">${this.escapeHtml(sub.name)}</span>
+                    ${isSharedWithMeColumn ? `
+                      <div class="macos-col-shared-text">
+                        <span class="macos-col-name">${this.escapeHtml(sub.name)}</span>
+                        ${sharedEmail ? `<span class="macos-col-shared-email">${this.escapeHtml(sharedEmail)}</span>` : ''}
+                      </div>
+                    ` : `<span class="macos-col-name">${this.escapeHtml(sub.name)}</span>`}
                   </div>
                   <div class="macos-col-item-right">
                     ${isSubProtected ? `<span class="macos-col-lock-icon" title="${isSubLocked ? 'Pasta protegida por senha (clique para desbloquear)' : 'Pasta protegida por senha'}"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg></span>` : ''}

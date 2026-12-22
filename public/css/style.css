@@ -8574,6 +8574,35 @@ body.video-fullscreen-active .mobile-portrait-guard {
   box-shadow: none !important;
 }
 
+.macos-col-folder.is-shared-with-me-row {
+  padding: 10px 11px;
+  min-height: 46px;
+  margin-bottom: 3px;
+}
+
+.macos-col-shared-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+  line-height: 1.22;
+}
+
+.macos-col-shared-email {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-muted, #64748B);
+  opacity: 0.85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.macos-col-folder.is-shared-with-me-row.active .macos-col-shared-email {
+  color: rgba(255, 255, 255, 0.84);
+  opacity: 1;
+}
+
 .macos-col-item:focus,
 .macos-col-item:focus-visible,
 .macos-col-item:active {

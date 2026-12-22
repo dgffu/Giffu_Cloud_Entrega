@@ -9591,12 +9591,19 @@ body.client-boot-loading .client-initial-loader {
 }
 
 .client-loader-text {
-  font-family: var(--font-editorial);
-  font-size: 19px;
-  font-weight: 300;
+  font-family: 'Outfit', sans-serif;
+  font-size: 15px;
+  font-weight: 400;
   letter-spacing: 0.02em;
   color: var(--text-secondary, #9E9B95);
   margin: 0;
+}
+
+html[data-client-route="1"] .client-loader-text,
+body[data-client-custom-theme] .client-loader-text {
+  font-family: var(--font-editorial);
+  font-size: 19px;
+  font-weight: 300;
 }
 
 .icon-action-btn.is-active-gallery-cover {

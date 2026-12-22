@@ -8679,6 +8679,12 @@ body.video-fullscreen-active .mobile-portrait-guard {
   opacity: 1;
 }
 
+.macos-col-size-badge {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+
 .macos-col-item:focus,
 .macos-col-item:focus-visible,
 .macos-col-item:active {

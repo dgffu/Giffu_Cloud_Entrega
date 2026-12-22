@@ -1387,6 +1387,10 @@ class EntregaApp {
         const ta = Date.parse(a.modifiedTime || a.createdTime || a.updatedAt || a.createdAt || '') || 0;
         const tb = Date.parse(b.modifiedTime || b.createdTime || b.updatedAt || b.createdAt || '') || 0;
         if (ta !== tb) return (ta - tb) * dirMul;
+      } else if (by === 'size') {
+        const sa = Number(a.totalSizeBytes) || 0;
+        const sb = Number(b.totalSizeBytes) || 0;
+        if (sa !== sb) return (sa - sb) * dirMul;
       }
       return (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' }) * dirMul;
     });
@@ -9772,10 +9776,13 @@ class EntregaApp {
         colName = fObj ? fObj.name : 'Pasta';
       }
 
-      // Exclusivamente na coluna raiz de "Compartilhados comigo"
-      const isSharedWithMeColumn = Boolean(
+      // Exclusivamente em "Compartilhados comigo"
+      const isSharedSection = Boolean(
         this.cloudBrowseState &&
-        this.cloudBrowseState.section === 'shared' &&
+        this.cloudBrowseState.section === 'shared'
+      );
+      const isSharedWithMeColumn = Boolean(
+        isSharedSection &&
         colFolderId === rootFolderId
       );
 
@@ -9813,6 +9820,20 @@ class EntregaApp {
               }).length;
 
               const totalInside = directFiles + directSubs;
+              let sharedSizeBytes = 0;
+              if (isSharedSection) {
+                if (typeof sub.totalSizeBytes === 'number' && sub.totalSizeBytes > 0) {
+                  sharedSizeBytes = sub.totalSizeBytes;
+                } else {
+                  const descSet = this.getDescendantFolderIds(effectiveProj, sub.id);
+                  descSet.add(sub.id);
+                  sharedSizeBytes = ((effectiveProj && effectiveProj.videos) || []).reduce((acc, v) => {
+                    const fid = v.driveFolderId || v.folderId;
+                    return descSet.has(fid) ? (acc + (this.getItemEstimatedBytes(v) || 0)) : acc;
+                  }, 0);
+                }
+              }
+              const sharedSizeLabel = (isSharedSection && sharedSizeBytes > 0) ? this.formatBytes(sharedSizeBytes) : '';
               const isFolderBatchSelected = this.isSelectionMode && this.selectedFolderIds && this.selectedFolderIds.has(sub.id);
               const unresolvedInSub = this.getUnresolvedCommentsCountForFolder(effectiveProj, sub.id);
               const isSubProtected = this.isFolderPasswordProtected(sub, effectiveProj);
@@ -9848,7 +9869,9 @@ class EntregaApp {
                   <div class="macos-col-item-right">
                     ${isSubProtected ? `<span class="macos-col-lock-icon" title="${isSubLocked ? 'Pasta protegida por senha (clique para desbloquear)' : 'Pasta protegida por senha'}"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg></span>` : ''}
                     ${unresolvedInSub > 0 ? `<span class="col-unresolved-badge" title="${unresolvedInSub} comentário${unresolvedInSub > 1 ? 's' : ''} a resolver">${unresolvedInSub}</span>` : ''}
-                    ${(!isSubLocked && totalInside > 0) ? `<span class="macos-col-badge">${totalInside}</span>` : ''}
+                    ${isSharedSection
+                      ? ((!isSubLocked && sharedSizeLabel) ? `<span class="macos-col-badge macos-col-size-badge" data-shared-size-for="${sub.id}">${sharedSizeLabel}</span>` : `<span class="macos-col-badge macos-col-size-badge" data-shared-size-for="${sub.id}" style="display:none;"></span>`)
+                      : ((!isSubLocked && totalInside > 0) ? `<span class="macos-col-badge">${totalInside}</span>` : '')}
                     <svg class="macos-col-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                       <polyline points="9 18 15 12 9 6"></polyline>
                     </svg>
@@ -11281,6 +11304,22 @@ class EntregaApp {
             this.updateGalleryDynamicArea(container);
             try {
               const accId = (subFolderObj && subFolderObj.accountId) || activeProj.accountId || 'primary-google';
+              if (this.cloudBrowseState && this.cloudBrowseState.section === 'shared' && subFolderObj && typeof subFolderObj.totalSizeBytes !== 'number') {
+                fetch(`/api/cloud/accounts/${encodeURIComponent(accId)}/folder-size?folderId=${encodeURIComponent(fId)}`)
+                  .then(r => r.ok ? r.json() : null)
+                  .then(info => {
+                    if (!info || typeof info.totalBytes !== 'number') return;
+                    subFolderObj.totalSizeBytes = info.totalBytes;
+                    if (info.totalBytes > 0) {
+                      const badge = container.querySelector(`[data-shared-size-for="${CSS.escape(fId)}"]`);
+                      if (badge) {
+                        badge.textContent = this.formatBytes(info.totalBytes);
+                        badge.style.display = '';
+                      }
+                    }
+                  })
+                  .catch(() => {});
+              }
               await window.API.streamAccountFolder(accId, fId, 'my_drive', (ev) => {
                 if (!this.selectedProject || this.selectedProject.id !== activeProj.id) return;
                 if (ev.type === 'chunk') {

@@ -722,6 +722,13 @@ const API = {
     return await res.json();
   },
 
+  async getLiveFolderFiles(accountId, folderId) {
+    const res = await fetch(`/api/cloud/accounts/${encodeURIComponent(accountId || 'primary-google')}/folder-files?folderId=${encodeURIComponent(folderId)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Erro ao carregar arquivos da pasta para download');
+    return data;
+  },
+
   async deleteLiveItem(accountId, driveId) {
     const res = await fetch(`/api/cloud/accounts/${encodeURIComponent(accountId || 'primary-google')}/items/${encodeURIComponent(driveId)}`, {
       method: 'DELETE'

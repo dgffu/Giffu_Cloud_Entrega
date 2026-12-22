@@ -13207,6 +13207,10 @@ class EntregaApp {
 
   buildItemDownloadStreamUrl(item, proj) {
     let streamUrl = `${item.url}${item.url.includes('?') ? '&' : '?'}download=1`;
+    const fname = item && (item.fileName || item.title);
+    if (fname && !streamUrl.includes('filename=')) {
+      streamUrl += `&filename=${encodeURIComponent(fname)}`;
+    }
     const pwd = (this.unlockedPasswords && (
       this.unlockedPasswords[item.id] ||
       (item.folderId && this.unlockedPasswords[item.folderId]) ||
@@ -13299,6 +13303,42 @@ class EntregaApp {
       targetFolderId = this.currentFolderId || (this.isClientMode ? this.scopedFolderId : null);
     }
 
+    // Para pastas live do Drive (incluindo "Compartilhados comigo"), carrega recursivamente os arquivos para download SEM precisar criar link
+    if (proj && proj._isLiveCloud && !this.isClientMode && window.API && typeof window.API.getLiveFolderFiles === 'function') {
+      const liveAccountId = proj.accountId || 'primary-google';
+      const liveFolderIdsToFetch = [];
+      if (customTarget && customTarget.folder && customTarget.folder.id && customTarget.folder.id !== 'root') {
+        liveFolderIdsToFetch.push(customTarget.folder.id);
+      } else if (hasSelection && this.selectedFolderIds && this.selectedFolderIds.size > 0) {
+        Array.from(this.selectedFolderIds).filter(id => id && id !== 'root').forEach(id => liveFolderIdsToFetch.push(id));
+      } else if (!hasSelection && targetFolderId && targetFolderId !== 'root') {
+        liveFolderIdsToFetch.push(targetFolderId);
+      }
+
+      if (liveFolderIdsToFetch.length > 0 && (targetItems.length === 0 || (customTarget && customTarget.folder) || (hasSelection && this.selectedFolderIds && this.selectedFolderIds.size > 0))) {
+        window.showToast('Carregando arquivos da pasta para download...');
+        try {
+          const fetchedById = new Map();
+          targetItems.forEach(it => {
+            if (it && (it.driveFileId || it.id)) fetchedById.set(it.driveFileId || it.id, it);
+          });
+          for (const fid of liveFolderIdsToFetch) {
+            const liveData = await window.API.getLiveFolderFiles(liveAccountId, fid);
+            if (liveData && Array.isArray(liveData.videos)) {
+              liveData.videos.forEach(v => {
+                const key = v.driveFileId || v.id;
+                if (key && !fetchedById.has(key)) fetchedById.set(key, v);
+              });
+            }
+          }
+          targetItems = Array.from(fetchedById.values());
+        } catch (liveErr) {
+          window.showToast(liveErr.message || 'Erro ao carregar arquivos da pasta', 'error');
+          return;
+        }
+      }
+    }
+
     // Filtra itens bloqueados por senha individual no modo cliente
     if (this.isClientMode) {
       targetItems = targetItems.filter(item => !this.isVideoLockedForClient(item, proj));
@@ -13383,18 +13423,29 @@ class EntregaApp {
     const btnZip = document.getElementById('btnOptionDownloadZip');
     if (btnZip) {
       btnZip.onclick = async () => {
-        let zipUrl = `/api/projects/${proj.id}/download-zip`;
+        const isLiveProj = Boolean(proj && proj._isLiveCloud);
+        const zipProjId = isLiveProj ? `live-${proj.accountId || 'primary-google'}` : proj.id;
+        let zipUrl = `/api/projects/${encodeURIComponent(zipProjId)}/download-zip`;
         const params = [];
+        const idOf = (it) => isLiveProj ? (it.driveFileId || it.id) : it.id;
         if (hasSelection) {
-          params.push(`items=${targetItems.map(i => i.id).join(',')}`);
+          const selectedLooseOnly = isLiveProj
+            ? targetItems.filter(i => !this.selectedFolderIds || !this.selectedFolderIds.has(i.driveFolderId || i.folderId))
+            : targetItems;
+          if (selectedLooseOnly.length > 0) {
+            params.push(`items=${selectedLooseOnly.map(idOf).join(',')}`);
+          }
           if (this.selectedFolderIds && this.selectedFolderIds.size > 0) {
             params.push(`folders=${Array.from(this.selectedFolderIds).join(',')}`);
           }
         } else if (!customTarget && this.gallerySearchQuery && this.gallerySearchQuery.trim()) {
-          params.push(`items=${targetItems.map(i => i.id).join(',')}`);
+          params.push(`items=${targetItems.map(idOf).join(',')}`);
         }
         if (targetFolderId) {
           params.push(`folder=${encodeURIComponent(targetFolderId)}`);
+        }
+        if (isLiveProj && displayProjectName) {
+          params.push(`name=${encodeURIComponent(displayProjectName)}`);
         }
         if (pwd) {
           params.push(`pwd=${encodeURIComponent(pwd)}`);

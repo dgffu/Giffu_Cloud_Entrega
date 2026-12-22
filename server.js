@@ -992,6 +992,46 @@ app.get('/api/cloud/accounts/:accountId/stream-list', requireAuthor, async (req,
   }
 });
 
+// Recursive file list for downloading a live cloud folder (including Compartilhados comigo) without creating a client link
+app.get('/api/cloud/accounts/:accountId/folder-files', requireAuthor, async (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const resolved = resolveAuthorAccount(userDb, req.params.accountId);
+  if (!resolved) return res.status(404).json({ error: 'Conta conectada não encontrada.' });
+
+  const folderId = req.query.folderId ? String(req.query.folderId).trim() : '';
+  if (!folderId || folderId === 'root' || folderId === 'shared_drives') {
+    return res.status(400).json({ error: 'Selecione uma pasta específica para baixar.' });
+  }
+
+  try {
+    const { account, driveCtx } = resolved;
+    if (account.provider !== 'google') {
+      return res.status(400).json({ error: 'Download direto de pasta disponível para contas Google Drive.' });
+    }
+    const driveLink = `https://drive.google.com/drive/folders/${folderId}`;
+    const mirrored = await driveApi.mirrorFolder(driveCtx, driveLink, classifyResolution);
+    const videos = (mirrored.videos || []).map(v => {
+      const item = { ...v, accountId: account.id };
+      if (account.id && account.id !== 'primary-google') {
+        const sep = (u) => u && u.includes('?') ? '&' : '?';
+        if (item.url && !item.url.includes('accountId=')) item.url = `${item.url}${sep(item.url)}accountId=${encodeURIComponent(account.id)}`;
+        if (item.previewUrl && !item.previewUrl.includes('accountId=')) item.previewUrl = `${item.previewUrl}${sep(item.previewUrl)}accountId=${encodeURIComponent(account.id)}`;
+        if (item.thumbnailUrl && !item.thumbnailUrl.includes('accountId=')) item.thumbnailUrl = `${item.thumbnailUrl}${sep(item.thumbnailUrl)}accountId=${encodeURIComponent(account.id)}`;
+      }
+      return item;
+    });
+    return res.json({
+      folderId: mirrored.folderId || folderId,
+      folderName: mirrored.folderName || 'Pasta',
+      folders: mirrored.folders || [],
+      videos
+    });
+  } catch (err) {
+    console.error('Erro ao listar arquivos da pasta live para download:', err.message);
+    return res.status(err.status || 500).json({ error: err.message || 'Erro ao carregar arquivos da pasta.' });
+  }
+});
+
 // Live search inside a connected cloud account/folder
 app.get('/api/cloud/accounts/:accountId/search', requireAuthor, async (req, res) => {
   const userDb = storage.getUserDb(req.user.id);
@@ -1984,6 +2024,12 @@ app.get('/api/system/disk-space', (req, res) => {
 
 app.post('/api/projects/:id/download-preflight', async (req, res) => {
   try {
+    if (String(req.params.id || '').startsWith('live-')) {
+      if (!req.user || !req.user.isAuthor) {
+        return res.status(401).json({ error: 'Acesso não autorizado' });
+      }
+      return res.json({ totalBytes: 0, count: 0, items: [], live: true });
+    }
     const found = storage.findUserByProjectId(req.params.id);
     if (!found || !found.project) {
       return res.status(404).json({ error: 'Projeto não encontrado' });
@@ -3839,15 +3885,101 @@ app.post('/api/drive/sync', requireAuthor, async (req, res) => {
 
 // 13. Batch Zip Download
 async function handleDownloadZip(req, res) {
-  const projectId = req.params.id;
-  const found = storage.findUserByProjectId(projectId) || storage.findProjectBySlug(projectId);
-  if (!found) return res.status(404).send('Diretório não encontrado');
-  const { project, userDb } = found;
-
-  let targetVideos = project.videos || [];
+  const projectId = String(req.params.id || '');
   const itemsParam = req.query.items || req.body?.items;
   const folderParam = req.query.folder || req.query.pasta;
   const foldersParam = req.query.folders || req.body?.folders;
+
+  let project = null;
+  let userDb = null;
+  let driveCtx = null;
+  let targetVideos = [];
+
+  if (projectId.startsWith('live-')) {
+    if (!req.user || !req.user.isAuthor) {
+      return res.status(401).send('Faça login como autor para baixar pastas do Drive.');
+    }
+    userDb = storage.getUserDb(req.user.id);
+    const accountId = projectId.slice('live-'.length) || 'primary-google';
+    const resolved = resolveAuthorAccount(userDb, accountId);
+    if (!resolved || resolved.account.provider !== 'google') {
+      return res.status(404).send('Conta Google Drive não encontrada');
+    }
+    driveCtx = resolved.driveCtx;
+
+    const allFolders = [];
+    const allVideos = [];
+    const seenVidIds = new Set();
+    const pushVideo = (v) => {
+      if (!v || !v.driveFileId || seenVidIds.has(v.driveFileId)) return;
+      seenVidIds.add(v.driveFileId);
+      allVideos.push(v);
+    };
+
+    try {
+      const folderIdsToScan = [];
+      if (foldersParam) {
+        const fids = Array.isArray(foldersParam) ? foldersParam : String(foldersParam).split(',');
+        fids.map(s => String(s).trim()).filter(s => s && s !== 'root').forEach(fid => folderIdsToScan.push(fid));
+      } else if (folderParam && folderParam !== 'root' && (!itemsParam || itemsParam === 'all')) {
+        folderIdsToScan.push(String(folderParam).trim());
+      }
+
+      let rootName = (req.query.name && String(req.query.name).trim()) || 'Download';
+      for (const fid of folderIdsToScan) {
+        const mirrored = await driveApi.mirrorFolder(driveCtx, `https://drive.google.com/drive/folders/${fid}`, classifyResolution);
+        if (folderIdsToScan.length === 1 && mirrored.folderName) {
+          rootName = mirrored.folderName;
+        }
+        (mirrored.folders || []).forEach(f => allFolders.push(f));
+        (mirrored.videos || []).forEach(v => pushVideo(v));
+      }
+
+      if (itemsParam && itemsParam !== 'all') {
+        const rawIds = Array.isArray(itemsParam) ? itemsParam : String(itemsParam).split(',');
+        for (const rawId of rawIds) {
+          const cleanId = String(rawId).trim();
+          if (!cleanId || seenVidIds.has(cleanId)) continue;
+          try {
+            const meta = await driveApi.getItem(driveCtx, cleanId);
+            if (meta && meta.id && meta.mimeType !== 'application/vnd.google-apps.folder') {
+              pushVideo({
+                id: meta.id,
+                driveFileId: meta.id,
+                fileName: meta.name || 'arquivo',
+                title: meta.name || 'arquivo',
+                mimeType: meta.mimeType || ''
+              });
+            }
+          } catch (e) {}
+        }
+      }
+
+      project = {
+        id: projectId,
+        name: rootName,
+        driveFolderId: folderIdsToScan.length === 1 ? folderIdsToScan[0] : 'root',
+        folders: allFolders,
+        videos: allVideos
+      };
+      targetVideos = allVideos;
+    } catch (err) {
+      console.error('Erro ao preparar download .zip de pasta live:', err.message);
+      return res.status(err.status || 500).send(err.message || 'Erro ao preparar download da pasta');
+    }
+
+    if (targetVideos.length === 0) {
+      return res.status(404).send('Nenhum arquivo encontrado para compactação');
+    }
+  } else {
+    const found = storage.findUserByProjectId(projectId) || storage.findProjectBySlug(projectId);
+    if (!found) return res.status(404).send('Diretório não encontrado');
+    project = found.project;
+    userDb = found.userDb;
+    driveCtx = (project && project.accountId && project.accountId !== 'primary-google')
+      ? google.makeAccountContext(userDb, project.accountId)
+      : userDb;
+    targetVideos = project.videos || [];
 
   // Se está baixando o diretório inteiro (sem pasta ou itens específicos), exige autorização do diretório
   if (!folderParam && !foldersParam && (!itemsParam || itemsParam === 'all')) {
@@ -3908,11 +4040,12 @@ async function handleDownloadZip(req, res) {
     });
   }
 
-  // Filtra apenas os vídeos para os quais o usuário tem autorização de senha (pasta e arquivo)
-  targetVideos = targetVideos.filter(v => isVideoAccessAuthorized(req, v, project, found.userId, userDb));
+    // Filtra apenas os vídeos para os quais o usuário tem autorização de senha (pasta e arquivo)
+    targetVideos = targetVideos.filter(v => isVideoAccessAuthorized(req, v, project, found.userId, userDb));
 
-  if (targetVideos.length === 0) {
-    return res.status(401).send('Nenhum arquivo desbloqueado disponível para compactação');
+    if (targetVideos.length === 0) {
+      return res.status(401).send('Nenhum arquivo desbloqueado disponível para compactação');
+    }
   }
 
   const scopedFolderObj = folderParam ? (project.folders || []).find(f => f.id === folderParam) : null;
@@ -4033,7 +4166,7 @@ async function handleDownloadZip(req, res) {
     try {
       let stream = null;
       if (v.driveFileId) {
-        stream = await driveApi.getFileStream(userDb, v.driveFileId);
+        stream = await driveApi.getFileStream(driveCtx || userDb, v.driveFileId);
       } else if (v.localPath && fs.existsSync(v.localPath)) {
         stream = fs.createReadStream(v.localPath);
       } else if (v.url && v.url.startsWith('/assets/')) {
@@ -4044,7 +4177,7 @@ async function handleDownloadZip(req, res) {
       } else if (v.url && v.url.includes('drive=')) {
         const match = v.url.match(/drive=([a-zA-Z0-9_-]+)/);
         if (match) {
-          stream = await driveApi.getFileStream(userDb, match[1]);
+          stream = await driveApi.getFileStream(driveCtx || userDb, match[1]);
         }
       }
 
@@ -5664,6 +5797,17 @@ app.get('/api/stream', async (req, res) => {
 
     if (isDownload) {
       let defaultExt = '.mp4';
+      let resolvedFileName = (video && video.fileName) || (req.query.filename ? String(req.query.filename).trim() : '');
+      let resolvedMime = video ? video.mimeType : null;
+
+      if (!resolvedFileName) {
+        try {
+          const liveMeta = await driveApi.getItem(userDb, fileId);
+          if (liveMeta && liveMeta.name) resolvedFileName = liveMeta.name;
+          if (liveMeta && liveMeta.mimeType) resolvedMime = liveMeta.mimeType;
+        } catch (e) {}
+      }
+
       if (video) {
         if (video.type === 'audio' || (video.mimeType && video.mimeType.startsWith('audio/'))) {
           defaultExt = video.extension ? `.${video.extension.toLowerCase().replace('.', '')}` : '.mp3';
@@ -5671,12 +5815,12 @@ app.get('/api/stream', async (req, res) => {
           defaultExt = '.mov';
         }
       }
-      const streamFileName = (video && video.fileName) || `${(video && video.title) || 'arquivo'}${defaultExt}`;
+      const streamFileName = resolvedFileName || `${(video && video.title) || 'arquivo'}${defaultExt}`;
 
       return driveApi.streamFile(req, res, userDb, fileId, {
         download: true,
         fileName: streamFileName,
-        mimeType: video ? video.mimeType : null
+        mimeType: resolvedMime
       }).catch((err) => {
         console.error('Erro no download do drive:', err.message);
         if (!res.headersSent) res.status(500).end();

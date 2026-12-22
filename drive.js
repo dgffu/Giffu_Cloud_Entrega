@@ -911,7 +911,7 @@ async function streamFile(req, res, readDB, fileId, { download = false, fileName
         return res.status(status === 404 || status === 403 ? status : 502).send('Não foi possível ler o arquivo no Google Drive');
       }
 
-      const rawUpstreamType = String(ures.headers['content-type'] || '').toLowerCase();
+      const rawUpstreamType = String(ures.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
       let contentType = mimeType || 'application/octet-stream';
 
       // Normaliza tipos de áudio comuns retornados pelo Drive para padrões web universais
@@ -921,9 +921,22 @@ async function streamFile(req, res, readDB, fileId, { download = false, fileName
         contentType = 'audio/mp4';
       } else if (rawUpstreamType === 'audio/mp3' || rawUpstreamType === 'audio/x-mp3') {
         contentType = 'audio/mpeg';
-      } else if (rawUpstreamType.startsWith('video/') || rawUpstreamType.startsWith('image/') || rawUpstreamType.startsWith('audio/')) {
+      } else if (rawUpstreamType === 'application/pdf' || mimeType === 'application/pdf') {
+        contentType = 'application/pdf';
+      } else if (
+        rawUpstreamType &&
+        rawUpstreamType !== 'application/octet-stream' &&
+        (
+          rawUpstreamType.startsWith('video/') ||
+          rawUpstreamType.startsWith('image/') ||
+          rawUpstreamType.startsWith('audio/') ||
+          rawUpstreamType.startsWith('text/') ||
+          rawUpstreamType === 'application/json' ||
+          rawUpstreamType === 'application/xml'
+        )
+      ) {
         contentType = rawUpstreamType;
-      } else if (mimeType && (mimeType.startsWith('video/') || mimeType.startsWith('image/') || mimeType.startsWith('audio/'))) {
+      } else if (mimeType && (mimeType.startsWith('video/') || mimeType.startsWith('image/') || mimeType.startsWith('audio/') || mimeType.startsWith('text/'))) {
         contentType = mimeType;
       } else if (fileName.match(/\.(jpg|jpeg)$/i)) {
         contentType = 'image/jpeg';

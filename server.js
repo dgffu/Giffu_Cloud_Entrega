@@ -5902,15 +5902,20 @@ app.get('/api/stream', async (req, res) => {
       }
     }
 
-    let defaultExt = '.mp4';
+    let defaultExt = '';
     if (video) {
-      if (video.type === 'audio' || (video.mimeType && video.mimeType.startsWith('audio/'))) {
+      if (video.type === 'pdf' || video.mimeType === 'application/pdf') {
+        defaultExt = '.pdf';
+      } else if (video.type === 'audio' || (video.mimeType && video.mimeType.startsWith('audio/'))) {
         defaultExt = video.extension ? `.${video.extension.toLowerCase().replace('.', '')}` : '.mp3';
       } else if (video.mimeType === 'video/quicktime' || (video.fileName && video.fileName.toLowerCase().endsWith('.mov'))) {
         defaultExt = '.mov';
+      } else if (video.type === 'video') {
+        defaultExt = '.mp4';
       }
     }
-    const streamFileName = (video && video.fileName) || `${(video && video.title) || 'arquivo'}${defaultExt}`;
+    const queryFilename = req.query.filename ? String(req.query.filename).trim() : '';
+    const streamFileName = (video && video.fileName) || queryFilename || `${(video && video.title) || 'arquivo'}${defaultExt}`;
 
     return driveApi.streamFile(req, res, userDb, fileId, {
       download: false,

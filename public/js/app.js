@@ -12056,11 +12056,22 @@ class EntregaApp {
 
     if (!stage) return;
 
-    if (itemType === 'image') {
+    const lowerExt = ext.toLowerCase();
+    const isDesignFile = lowerExt === 'psd' || lowerExt === 'ai' || vid.subType === 'psd' || vid.subType === 'ai';
+    const isTextLike = ['txt', 'md', 'json', 'csv', 'xml', 'srt', 'vtt', 'log', 'yaml', 'yml', 'ini', 'env', 'js', 'ts', 'css', 'html'].includes(lowerExt);
+    const isNonBrowserRawImage = ['heic', 'heif', 'tif', 'tiff', 'raw', 'cr2', 'nef', 'arw', 'dng'].includes(lowerExt);
+
+    if (itemType === 'pdf' || lowerExt === 'pdf') {
+      const pdfSep = vid.url && vid.url.includes('?') ? '&' : '?';
+      const pdfSrc = vid.url ? `${vid.url}${pdfSep}filename=${encodeURIComponent(displayName)}#view=FitH` : '';
+      stage.innerHTML = `
+        <iframe class="macos-ql-pdf" src="${pdfSrc}" title="${this.escapeHtml(displayName)}"></iframe>
+      `;
+    } else if (itemType === 'image' && !isDesignFile) {
       const fastSrc = vid.driveFileId
         ? `/api/stream/preview?drive=${encodeURIComponent(vid.driveFileId)}&size=1600${vid.accountId && vid.accountId !== 'primary-google' ? `&accountId=${encodeURIComponent(vid.accountId)}` : ''}`
         : (vid.previewUrl || vid.url || '');
-      const fallbackSrc = vid.url || fastSrc;
+      const fallbackSrc = isNonBrowserRawImage ? '' : (vid.url || '');
       stage.innerHTML = `
         <div class="macos-ql-loading" id="qlImgLoader"><div class="cloud-pretty-spinner"></div></div>
         <img class="macos-ql-image" src="${fastSrc}" alt="${this.escapeHtml(displayName)}" />
@@ -12076,9 +12087,40 @@ class EntregaApp {
           if (img.dataset.triedFallback !== '1' && fallbackSrc && fallbackSrc !== fastSrc) {
             img.dataset.triedFallback = '1';
             img.src = fallbackSrc;
-          } else if (loader) {
-            loader.remove();
+          } else {
+            stage.innerHTML = `
+              <div class="macos-ql-file-box">
+                <div class="macos-ql-file-ext">${this.escapeHtml(ext || 'IMG')}</div>
+                <div class="macos-ql-file-name">${this.escapeHtml(displayName)}</div>
+                ${vid.size ? `<div class="macos-ql-file-size">${this.escapeHtml(vid.size)}</div>` : ''}
+              </div>
+            `;
           }
+        };
+      }
+    } else if (isDesignFile) {
+      const previewSrc = vid.driveFileId
+        ? `/api/stream/preview?drive=${encodeURIComponent(vid.driveFileId)}&size=1600${vid.accountId && vid.accountId !== 'primary-google' ? `&accountId=${encodeURIComponent(vid.accountId)}` : ''}`
+        : (this.getItemThumbnailSrc(vid) || '');
+      stage.innerHTML = `
+        <div class="macos-ql-loading" id="qlImgLoader"><div class="cloud-pretty-spinner"></div></div>
+        <img class="macos-ql-image" src="${previewSrc}" alt="${this.escapeHtml(displayName)}" />
+      `;
+      const img = stage.querySelector('.macos-ql-image');
+      const loader = stage.querySelector('#qlImgLoader');
+      if (img) {
+        img.onload = () => {
+          img.classList.add('is-loaded');
+          if (loader) loader.remove();
+        };
+        img.onerror = () => {
+          stage.innerHTML = `
+            <div class="macos-ql-file-box">
+              <div class="macos-ql-file-ext">${this.escapeHtml(ext || 'DESIGN')}</div>
+              <div class="macos-ql-file-name">${this.escapeHtml(displayName)}</div>
+              ${vid.size ? `<div class="macos-ql-file-size">${this.escapeHtml(vid.size)}</div>` : ''}
+            </div>
+          `;
         };
       }
     } else if (itemType === 'video') {
@@ -12100,10 +12142,31 @@ class EntregaApp {
           <audio class="macos-ql-audio" src="${vid.url}" controls autoplay></audio>
         </div>
       `;
-    } else if (itemType === 'pdf') {
-      stage.innerHTML = `
-        <iframe class="macos-ql-pdf" src="${vid.url}" title="${this.escapeHtml(displayName)}"></iframe>
-      `;
+    } else if (isTextLike && vid.url) {
+      stage.innerHTML = `<div class="macos-ql-loading"><div class="cloud-pretty-spinner"></div></div>`;
+      const txtSep = vid.url.includes('?') ? '&' : '?';
+      const txtUrl = `${vid.url}${txtSep}filename=${encodeURIComponent(displayName)}`;
+      const curVidId = vid.id;
+      fetch(txtUrl)
+        .then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)))
+        .then(txt => {
+          const st = this._quickLookState;
+          if (!this._quickLookOverlayEl || !st || st.fileIds[st.index] !== curVidId) return;
+          const clipped = txt.length > 120000 ? (txt.slice(0, 120000) + '\n\n... (arquivo truncado para preview)') : txt;
+          stage.innerHTML = `<pre class="macos-ql-text"></pre>`;
+          const pre = stage.querySelector('.macos-ql-text');
+          if (pre) pre.textContent = clipped;
+        })
+        .catch(() => {
+          if (!this._quickLookOverlayEl) return;
+          stage.innerHTML = `
+            <div class="macos-ql-file-box">
+              <div class="macos-ql-file-ext">${this.escapeHtml(ext || 'TXT')}</div>
+              <div class="macos-ql-file-name">${this.escapeHtml(displayName)}</div>
+              ${vid.size ? `<div class="macos-ql-file-size">${this.escapeHtml(vid.size)}</div>` : ''}
+            </div>
+          `;
+        });
     } else {
       const thumb = this.getItemThumbnailSrc(vid);
       stage.innerHTML = `

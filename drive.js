@@ -249,6 +249,45 @@ async function searchDriveItems(readDB, queryText, { folderId = null, classifyRe
   return { folders, items };
 }
 
+async function getFolderTotalSizeBytes(readDB, rootFolderId, { maxDepth = 4, maxFolders = 60 } = {}) {
+  if (!rootFolderId || rootFolderId === 'root' || rootFolderId === 'shared_drives') return 0;
+  let totalBytes = 0;
+  const queue = [{ id: rootFolderId, depth: 0 }];
+  const visited = new Set([rootFolderId]);
+  let scannedFolders = 0;
+
+  while (queue.length > 0 && scannedFolders < maxFolders) {
+    const { id, depth } = queue.shift();
+    scannedFolders++;
+    let pageToken = '';
+    let pages = 0;
+    do {
+      const params = new URLSearchParams({
+        q: `'${id}' in parents and trashed = false`,
+        fields: 'nextPageToken,files(id,mimeType,size)',
+        pageSize: '1000',
+        supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true'
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+      const json = await driveGet(readDB, `files?${params.toString()}`);
+      for (const f of (json.files || [])) {
+        if (f.mimeType === 'application/vnd.google-apps.folder') {
+          if (depth < maxDepth && !visited.has(f.id) && (scannedFolders + queue.length) < maxFolders) {
+            visited.add(f.id);
+            queue.push({ id: f.id, depth: depth + 1 });
+          }
+        } else if (f.size) {
+          totalBytes += Number(f.size) || 0;
+        }
+      }
+      pageToken = json.nextPageToken || '';
+      pages++;
+    } while (pageToken && pages < 5);
+  }
+  return totalBytes;
+}
+
 async function createSubfolder(readDB, parentFolderId, folderName) {
   const token = await google.getDriveAccessToken(readDB);
   const cleanName = String(folderName || '').trim();
@@ -1339,6 +1378,7 @@ module.exports = {
   getItem,
   streamListChildren,
   searchDriveItems,
+  getFolderTotalSizeBytes,
   createSubfolder,
   getFolderAncestors,
   mirrorFolder,

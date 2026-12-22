@@ -1032,6 +1032,40 @@ app.get('/api/cloud/accounts/:accountId/folder-files', requireAuthor, async (req
   }
 });
 
+const liveFolderSizeCache = new Map(); // key: userId:accountId:folderId -> { bytes, ts }
+
+app.get('/api/cloud/accounts/:accountId/folder-size', requireAuthor, async (req, res) => {
+  const userDb = storage.getUserDb(req.user.id);
+  const resolved = resolveAuthorAccount(userDb, req.params.accountId);
+  if (!resolved) return res.status(404).json({ error: 'Conta conectada não encontrada.' });
+
+  const folderId = req.query.folderId ? String(req.query.folderId).trim() : '';
+  if (!folderId || folderId === 'root' || folderId === 'shared_drives') {
+    return res.json({ folderId, totalBytes: 0 });
+  }
+
+  const cacheKey = `${req.user.id}:${resolved.account.id}:${folderId}`;
+  const cached = liveFolderSizeCache.get(cacheKey);
+  if (cached && (Date.now() - cached.ts) < 5 * 60 * 1000) {
+    return res.json({ folderId, totalBytes: cached.bytes });
+  }
+
+  try {
+    if (resolved.account.provider !== 'google') {
+      return res.json({ folderId, totalBytes: 0 });
+    }
+    const totalBytes = await driveApi.getFolderTotalSizeBytes(resolved.driveCtx, folderId);
+    liveFolderSizeCache.set(cacheKey, { bytes: totalBytes, ts: Date.now() });
+    if (liveFolderSizeCache.size > 500) {
+      const oldestKey = liveFolderSizeCache.keys().next().value;
+      if (oldestKey) liveFolderSizeCache.delete(oldestKey);
+    }
+    return res.json({ folderId, totalBytes });
+  } catch (err) {
+    return res.status(err.status || 500).json({ error: err.message || 'Erro ao calcular tamanho da pasta.' });
+  }
+});
+
 // Live search inside a connected cloud account/folder
 app.get('/api/cloud/accounts/:accountId/search', requireAuthor, async (req, res) => {
   const userDb = storage.getUserDb(req.user.id);

@@ -10947,6 +10947,27 @@ class EntregaApp {
     // Garante que a sessão ativa de navegação em colunas esteja habilitada
     this._isColumnsNavActive = true;
 
+    // Permite rolagem horizontal fluida nas colunas (trackpad horizontal e Shift + Scroll do mouse)
+    if (viewport.dataset.horizWheelBound !== '1') {
+      viewport.dataset.horizWheelBound = '1';
+      viewport.addEventListener('wheel', (e) => {
+        if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0) {
+          viewport.scrollLeft += e.deltaX;
+          this._columnsLastScrollLeft = viewport.scrollLeft;
+          e.preventDefault();
+          return;
+        }
+        if (e.shiftKey && Math.abs(e.deltaY) > 0) {
+          viewport.scrollLeft += e.deltaY;
+          this._columnsLastScrollLeft = viewport.scrollLeft;
+          e.preventDefault();
+        }
+      }, { passive: false });
+      viewport.addEventListener('scroll', () => {
+        this._columnsLastScrollLeft = viewport.scrollLeft;
+      }, { passive: true });
+    }
+
     // Remove listener de teclado anterior se houver
     if (this._columnsKeydownHandler) {
       window.removeEventListener('keydown', this._columnsKeydownHandler);

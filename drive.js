@@ -58,7 +58,7 @@ async function driveGet(readDB, pathAndQuery) {
   return res.json;
 }
 
-const FILE_FIELDS = 'id,name,mimeType,size,parents,hasThumbnail,thumbnailLink,ownedByMe,owners(emailAddress,me),sharingUser(emailAddress,displayName),capabilities(canEdit,canAddChildren),videoMediaMetadata(width,height,durationMillis),imageMediaMetadata(width,height,rotation),shortcutDetails(targetId,targetMimeType)';
+const FILE_FIELDS = 'id,name,mimeType,size,parents,hasThumbnail,thumbnailLink,ownedByMe,owners(emailAddress,displayName,me),sharingUser(emailAddress,displayName),capabilities(canEdit,canAddChildren),videoMediaMetadata(width,height,durationMillis),imageMediaMetadata(width,height,rotation),shortcutDetails(targetId,targetMimeType)';
 
 async function getItem(readDB, id) {
   if (id === 'root') {
@@ -149,10 +149,14 @@ async function streamListChildren(readDB, folderId = 'root', { section = 'my_dri
         effectiveMime = raw.shortcutDetails.targetMimeType || raw.mimeType;
       }
 
+      const sharedByEmail = (raw.sharingUser && raw.sharingUser.emailAddress)
+        || (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].emailAddress)
+        || '';
+      const sharedByName = (raw.sharingUser && raw.sharingUser.displayName)
+        || (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].displayName)
+        || '';
+
       if (isFolderMime(effectiveMime)) {
-        const sharedByEmail = (raw.sharingUser && raw.sharingUser.emailAddress)
-          || (Array.isArray(raw.owners) && raw.owners[0] && raw.owners[0].emailAddress)
-          || '';
         chunkFolders.push({
           id: effectiveId,
           name: childName,
@@ -161,12 +165,15 @@ async function streamListChildren(readDB, folderId = 'root', { section = 'my_dri
           accountId,
           ownedByMe: Boolean(raw.ownedByMe),
           sharedByEmail,
+          sharedByName,
           canEdit: Boolean(raw.capabilities && (raw.capabilities.canEdit || raw.capabilities.canAddChildren))
         });
       } else if (!isGoogleDocOrNative(effectiveMime)) {
         const normalizedRaw = effectiveId !== raw.id ? { ...raw, id: effectiveId, mimeType: effectiveMime } : raw;
         const formatted = formatDriveItem(normalizedRaw, targetFolderId, '', classifyResolution);
         formatted.accountId = accountId;
+        formatted.sharedByEmail = sharedByEmail;
+        formatted.sharedByName = sharedByName;
         if (accountId && accountId !== 'primary-google') {
           const sep = (u) => u && u.includes('?') ? '&' : '?';
           if (formatted.url) formatted.url = `${formatted.url}${sep(formatted.url)}accountId=${encodeURIComponent(accountId)}`;

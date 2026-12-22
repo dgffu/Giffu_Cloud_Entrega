@@ -1638,6 +1638,8 @@ class EntregaApp {
       item.title,
       item.name,
       item.folderPath,
+      item.sharedByEmail,
+      item.sharedByName,
       item.extension,
       detectedExt,
       item.resolution,
@@ -1657,6 +1659,8 @@ class EntregaApp {
     const corpus = [
       folder.name,
       folder.path,
+      folder.sharedByEmail,
+      folder.sharedByName,
       'pasta pastas folder folders dir subpasta'
     ].filter(Boolean).join(' ');
     return this.matchesSearch(corpus, rawQuery);

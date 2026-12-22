@@ -8886,6 +8886,7 @@ class EntregaApp {
 
         <div class="card-info">
           <span class="card-title">${this.getDisplayTitle(item)}</span>
+          ${(this.isSharedWithMeActive() && (!this.currentFolderId || this.currentFolderId === 'root') && (item.sharedByEmail || item.sharedByName)) ? `<span class="subfolder-shared-email" title="${this.escapeHtml(item.sharedByEmail || item.sharedByName)}">${this.escapeHtml(item.sharedByEmail || item.sharedByName)}</span>` : ''}
           ${(isSearching && item.folderPath) ? `
             <div class="card-search-folder-tag" title="Localizado em: ${this.escapeHtml(item.folderPath)}">
               <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
@@ -9938,15 +9939,16 @@ class EntregaApp {
               const unresolved = this.getUnresolvedCommentsCount(item.id);
               const isItemProtected = this.isVideoPasswordProtected(item, effectiveProj);
               const isItemLocked = this.isVideoLockedForClient(item, effectiveProj);
+              const sharedFileOwner = isSharedWithMeColumn ? (item.sharedByEmail || item.sharedByName || '') : '';
 
               return `
-                <div class="macos-col-item macos-col-file ${isSelected ? 'active' : ''} ${isItemBatchSelected ? 'selected-for-batch' : ''}" 
+                <div class="macos-col-item macos-col-file ${isSharedWithMeColumn ? 'is-shared-with-me-row' : ''} ${isSelected ? 'active' : ''} ${isItemBatchSelected ? 'selected-for-batch' : ''}" 
                      data-file-id="${item.id}" 
                      data-col-index="${colIndex}"
                      role="option"
                      aria-selected="${isSelected ? 'true' : 'false'}"
                      tabindex="-1"
-                     title="${this.isSelectionMode ? (isItemBatchSelected ? 'Desmarcar: ' + this.getDisplayTitle(item) : 'Selecionar: ' + this.getDisplayTitle(item)) : this.escapeHtml(this.getDisplayTitle(item))}">
+                     title="${this.isSelectionMode ? (isItemBatchSelected ? 'Desmarcar: ' + this.getDisplayTitle(item) : 'Selecionar: ' + this.getDisplayTitle(item)) : (this.escapeHtml(this.getDisplayTitle(item)) + (sharedFileOwner ? ' (' + this.escapeHtml(sharedFileOwner) + ')' : ''))}">
                   <div class="macos-col-item-left">
                     ${this.isSelectionMode ? `
                       <div class="macos-col-checkbox ${isItemBatchSelected ? 'checked' : ''}" data-file-id="${item.id}" title="${isItemBatchSelected ? 'Desmarcar' : 'Selecionar'}">
@@ -9973,7 +9975,12 @@ class EntregaApp {
                         <polyline points="14 2 14 8 20 8"></polyline>
                       </svg>
                     `))}
-                    <span class="macos-col-name">${this.escapeHtml(this.getDisplayTitle(item))}</span>
+                    ${isSharedWithMeColumn ? `
+                      <div class="macos-col-shared-text">
+                        <span class="macos-col-name">${this.escapeHtml(this.getDisplayTitle(item))}</span>
+                        ${sharedFileOwner ? `<span class="macos-col-shared-email">${this.escapeHtml(sharedFileOwner)}</span>` : ''}
+                      </div>
+                    ` : `<span class="macos-col-name">${this.escapeHtml(this.getDisplayTitle(item))}</span>`}
                   </div>
                   <div class="macos-col-item-right">
                     ${isItemProtected ? `<span class="macos-col-lock-icon" title="${isItemLocked ? 'Arquivo protegido por senha (clique para desbloquear)' : 'Arquivo protegido por senha'}"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg></span>` : ''}

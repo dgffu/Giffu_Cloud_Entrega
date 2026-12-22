@@ -8655,7 +8655,8 @@ body.video-fullscreen-active .mobile-portrait-guard {
   box-shadow: none !important;
 }
 
-.macos-col-folder.is-shared-with-me-row {
+.macos-col-folder.is-shared-with-me-row,
+.macos-col-file.is-shared-with-me-row {
   padding: 10px 11px;
   min-height: 46px;
   margin-bottom: 3px;
@@ -8679,7 +8680,8 @@ body.video-fullscreen-active .mobile-portrait-guard {
   text-overflow: ellipsis;
 }
 
-.macos-col-folder.is-shared-with-me-row.active .macos-col-shared-email {
+.macos-col-folder.is-shared-with-me-row.active .macos-col-shared-email,
+.macos-col-file.is-shared-with-me-row.active .macos-col-shared-email {
   color: rgba(255, 255, 255, 0.84);
   opacity: 1;
 }

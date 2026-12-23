@@ -16404,15 +16404,9 @@ class EntregaApp {
       const item = this.activeUniversalContextItem;
       this.closeUniversalContextMenu();
       if (!item || item.parentCategoryId) return;
-      const linkedProj = this.resolveLinkedProjectForRemoveLink(item);
-      if (linkedProj) {
-        this.openRemoveCloudModal({
-          ...item,
-          type: 'project',
-          id: linkedProj.id,
-          title: linkedProj.name || item.title || item.name || 'Link',
-          item: linkedProj
-        });
+      const target = this.resolveRemoveLinkTarget(item);
+      if (target) {
+        this.openRemoveCloudModal(target);
       }
     });
 
@@ -16621,10 +16615,10 @@ class EntregaApp {
     // Remover Link: Visível APENAS para o Autor quando houver link criado (fora de categorias)
     const btnRemoveCloud = document.getElementById('ctxBtnRemoveCloud');
     if (btnRemoveCloud) {
-      const linkedProjForRemove = (!ctxItem.parentCategoryId && isAuthor)
-        ? this.resolveLinkedProjectForRemoveLink(ctxItem)
+      const removeTarget = (!ctxItem.parentCategoryId && isAuthor)
+        ? this.resolveRemoveLinkTarget(ctxItem)
         : null;
-      btnRemoveCloud.style.display = linkedProjForRemove ? 'flex' : 'none';
+      btnRemoveCloud.style.display = removeTarget ? 'flex' : 'none';
     }
 
     // Excluir do Drive (exclusivo do Autor):
@@ -16845,29 +16839,117 @@ class EntregaApp {
     this.activeRenameItem = null;
   }
 
-  resolveLinkedProjectForRemoveLink(ctxItem) {
+  resolveRemoveLinkTarget(ctxItem) {
     if (!ctxItem) return null;
+    const shareInfo = this.getItemShareLink(ctxItem);
+    if (!shareInfo || shareInfo.needsCreate) return null;
+
     if (ctxItem.type === 'project' && ctxItem.item && !ctxItem.item._isLiveCloud && ctxItem.item.id) {
-      return ctxItem.item;
+      const p = ctxItem.item;
+      return {
+        kind: 'project',
+        id: p.id,
+        projectId: p.id,
+        title: p.name || ctxItem.title || 'Link',
+        code: p.customUrl || p.shortCode || p.slug || shareInfo.code || '',
+        item: p
+      };
     }
+
     if (ctxItem.type === 'folder') {
       const fid = ctxItem.driveId || ctxItem.id || (ctxItem.item && ctxItem.item.id);
-      if (fid) {
-        const linked = this.findLinkedClientInfo(fid);
-        if (linked && linked.type === 'project' && linked.project && !linked.project._isLiveCloud) {
-          return linked.project;
+      const linked = fid ? this.findLinkedClientInfo(fid) : null;
+      if (linked && linked.project && !linked.project._isLiveCloud) {
+        if (linked.type === 'project') {
+          return {
+            kind: 'project',
+            id: linked.project.id,
+            projectId: linked.project.id,
+            title: linked.project.name || ctxItem.title || 'Pasta',
+            code: linked.code || linked.project.customUrl || linked.project.shortCode || '',
+            item: linked.project
+          };
+        }
+        if (linked.type === 'folder' && linked.folder) {
+          return {
+            kind: 'folder',
+            id: linked.folder.id,
+            projectId: linked.project.id,
+            folderId: linked.folder.id,
+            title: linked.folder.name || ctxItem.title || 'Pasta',
+            code: linked.code || linked.folder.customUrl || linked.folder.shortCode || '',
+            item: linked.folder
+          };
         }
       }
+      const parentProj = ctxItem.project && !ctxItem.project._isLiveCloud
+        ? ctxItem.project
+        : (this.data?.projects || []).find(p => p.id === ctxItem.projectId);
+      if (parentProj && fid) {
+        if (parentProj.driveFolderId === fid) {
+          return {
+            kind: 'project',
+            id: parentProj.id,
+            projectId: parentProj.id,
+            title: parentProj.name || ctxItem.title || 'Pasta',
+            code: parentProj.customUrl || parentProj.shortCode || shareInfo.code || '',
+            item: parentProj
+          };
+        }
+        return {
+          kind: 'folder',
+          id: fid,
+          projectId: parentProj.id,
+          folderId: fid,
+          title: ctxItem.title || ctxItem.name || 'Pasta',
+          code: (ctxItem.item && (ctxItem.item.customUrl || ctxItem.item.shortCode)) || shareInfo.code || '',
+          item: ctxItem.item
+        };
+      }
     }
+
     if (ctxItem.type === 'file') {
-      const fid = ctxItem.driveId || (ctxItem.item && ctxItem.item.driveFileId) || ctxItem.id;
-      if (fid) {
-        const linked = this.findLinkedClientInfo(fid);
-        if (linked && linked.type === 'project' && linked.project && !linked.project._isLiveCloud && (linked.project.isFile || linked.project.isIsolatedFile)) {
-          return linked.project;
+      const driveFid = ctxItem.driveId || (ctxItem.item && ctxItem.item.driveFileId) || ctxItem.id;
+      const linked = driveFid ? this.findLinkedClientInfo(driveFid) : null;
+      if (linked && linked.project && !linked.project._isLiveCloud) {
+        if (linked.project.isFile || linked.project.isIsolatedFile) {
+          return {
+            kind: 'project',
+            id: linked.project.id,
+            projectId: linked.project.id,
+            title: linked.project.name || ctxItem.title || 'Arquivo',
+            code: linked.code || linked.project.customUrl || linked.project.shortCode || '',
+            item: linked.project
+          };
+        }
+        if (linked.video) {
+          return {
+            kind: 'file',
+            id: linked.video.id,
+            projectId: linked.project.id,
+            videoId: linked.video.id,
+            title: linked.video.title || linked.video.fileName || ctxItem.title || 'Arquivo',
+            code: linked.code || linked.video.shortCode || '',
+            item: linked.video
+          };
         }
       }
+      const parentProj = ctxItem.project && !ctxItem.project._isLiveCloud
+        ? ctxItem.project
+        : (this.data?.projects || []).find(p => p.id === ctxItem.projectId);
+      if (parentProj && ctxItem.id) {
+        return {
+          kind: 'file',
+          id: ctxItem.id,
+          projectId: parentProj.id,
+          videoId: ctxItem.id,
+          title: ctxItem.title || ctxItem.name || 'Arquivo',
+          code: (ctxItem.item && ctxItem.item.shortCode) || shareInfo.code || '',
+          item: ctxItem.item
+        };
+      }
     }
+
     return null;
   }
 
@@ -16880,7 +16962,7 @@ class EntregaApp {
     if (nameEl) nameEl.textContent = `"${ctxItem.title}"`;
     const linkPreviewEl = document.getElementById('removeCloudLinkPreview');
     if (linkPreviewEl) {
-      const code = ctxItem.item && (ctxItem.item.customUrl || ctxItem.item.shortCode);
+      const code = ctxItem?.code || (ctxItem.item && (ctxItem.item.customUrl || ctxItem.item.shortCode)) || '';
       linkPreviewEl.textContent = code ? `(/${code})` : '';
     }
 
@@ -17042,24 +17124,34 @@ class EntregaApp {
       }
 
       try {
-        await window.API.deleteProject(ctxItem.id, false);
+        if (ctxItem.kind === 'folder' && ctxItem.projectId && ctxItem.folderId) {
+          await window.API.deleteFolder(ctxItem.projectId, ctxItem.folderId, false);
+        } else if (ctxItem.kind === 'file' && ctxItem.projectId && ctxItem.videoId) {
+          await window.API.deleteVideo(ctxItem.projectId, ctxItem.videoId, false);
+        } else {
+          await window.API.deleteProject(ctxItem.projectId || ctxItem.id, false);
+        }
         this.closeRemoveCloudModal();
-        window.showToast(`Diretório "${ctxItem.title}" removido do Cloud (mantido no Google Drive) ✓`);
+        window.showToast(`Link de "${ctxItem.title}" removido (arquivos mantidos no Google Drive)`);
 
         await this.fetchData();
-        if (this.selectedProject && this.selectedProject.id === ctxItem.id) {
+        if (ctxItem.kind === 'project' && this.selectedProject && this.selectedProject.id === (ctxItem.projectId || ctxItem.id)) {
           this.selectProject(null);
         } else {
+          if (this.selectedProject && !this.selectedProject._isLiveCloud) {
+            const refreshed = (this.data?.projects || []).find(p => p.id === this.selectedProject.id);
+            if (refreshed) this.selectedProject = refreshed;
+          }
           this.renderSidebar();
           this.renderMainContent();
         }
       } catch (err) {
-        console.error('Erro ao remover do Cloud:', err);
-        window.showToast('Erro ao remover do Cloud: ' + err.message, 'error');
+        console.error('Erro ao remover link:', err);
+        window.showToast('Erro ao remover link: ' + err.message, 'error');
       } finally {
         if (btnRemoveCloudConfirm) {
           btnRemoveCloudConfirm.disabled = false;
-          btnRemoveCloudConfirm.textContent = 'Remover do Cloud';
+          btnRemoveCloudConfirm.textContent = 'Remover Link';
         }
       }
     });

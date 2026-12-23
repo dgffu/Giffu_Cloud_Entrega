@@ -8475,7 +8475,7 @@ class EntregaApp {
     const currentLocationName = currentFolder
       ? (currentFolder.customTitle || currentFolder.name)
       : (scopedFolder ? (scopedFolder.customTitle || scopedFolder.name) : (proj.customTitle || proj.name));
-    const searchPlaceholder = currentFolder ? `Buscar em "${currentLocationName}"...` : (scopedFolder ? `Buscar em "${currentLocationName}"...` : 'Buscar neste diretório...');
+    const searchPlaceholder = this.isClientMode ? 'Buscar' : (currentFolder ? `Buscar em "${currentLocationName}"...` : (scopedFolder ? `Buscar em "${currentLocationName}"...` : 'Buscar neste diretório...'));
 
     const rawGallerySearch = (this.gallerySearchQuery || '').trim();
     const isSearching = rawGallerySearch.length > 0;

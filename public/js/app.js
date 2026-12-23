@@ -16397,14 +16397,22 @@ class EntregaApp {
       }
     });
 
-    // Action 5: Desativar Link do Cliente {apenas diretórios fora de categorias} [mantém no Google Drive]
+    // Action 2.12: Remover Link (remove apenas o link/acesso criado — mantém tudo intacto no Drive original)
     const btnRemoveCloud = document.getElementById('ctxBtnRemoveCloud');
     btnRemoveCloud?.addEventListener('click', (e) => {
       e.stopPropagation();
       const item = this.activeUniversalContextItem;
       this.closeUniversalContextMenu();
-      if (item && item.type === 'project' && !item.parentCategoryId) {
-        this.openRemoveCloudModal(item);
+      if (!item || item.parentCategoryId) return;
+      const linkedProj = this.resolveLinkedProjectForRemoveLink(item);
+      if (linkedProj) {
+        this.openRemoveCloudModal({
+          ...item,
+          type: 'project',
+          id: linkedProj.id,
+          title: linkedProj.name || item.title || item.name || 'Link',
+          item: linkedProj
+        });
       }
     });
 
@@ -16610,10 +16618,13 @@ class EntregaApp {
       }
     }
 
-    // Desativar Link do Cliente: Visível APENAS para diretórios fora de categorias e exclusivo do Autor
+    // Remover Link: Visível APENAS para o Autor quando houver link criado (fora de categorias)
     const btnRemoveCloud = document.getElementById('ctxBtnRemoveCloud');
     if (btnRemoveCloud) {
-      btnRemoveCloud.style.display = (isAuthor && ctxItem.type === 'project' && !ctxItem.parentCategoryId) ? 'flex' : 'none';
+      const linkedProjForRemove = (!ctxItem.parentCategoryId && isAuthor)
+        ? this.resolveLinkedProjectForRemoveLink(ctxItem)
+        : null;
+      btnRemoveCloud.style.display = linkedProjForRemove ? 'flex' : 'none';
     }
 
     // Excluir do Drive (exclusivo do Autor):
@@ -16832,6 +16843,32 @@ class EntregaApp {
     const modal = document.getElementById('modalUniversalRename');
     if (modal) modal.classList.remove('open');
     this.activeRenameItem = null;
+  }
+
+  resolveLinkedProjectForRemoveLink(ctxItem) {
+    if (!ctxItem) return null;
+    if (ctxItem.type === 'project' && ctxItem.item && !ctxItem.item._isLiveCloud && ctxItem.item.id) {
+      return ctxItem.item;
+    }
+    if (ctxItem.type === 'folder') {
+      const fid = ctxItem.driveId || ctxItem.id || (ctxItem.item && ctxItem.item.id);
+      if (fid) {
+        const linked = this.findLinkedClientInfo(fid);
+        if (linked && linked.type === 'project' && linked.project && !linked.project._isLiveCloud) {
+          return linked.project;
+        }
+      }
+    }
+    if (ctxItem.type === 'file') {
+      const fid = ctxItem.driveId || (ctxItem.item && ctxItem.item.driveFileId) || ctxItem.id;
+      if (fid) {
+        const linked = this.findLinkedClientInfo(fid);
+        if (linked && linked.type === 'project' && linked.project && !linked.project._isLiveCloud && (linked.project.isFile || linked.project.isIsolatedFile)) {
+          return linked.project;
+        }
+      }
+    }
+    return null;
   }
 
   openRemoveCloudModal(ctxItem) {

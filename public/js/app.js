@@ -17134,9 +17134,58 @@ class EntregaApp {
         this.closeRemoveCloudModal();
         window.showToast(`Link de "${ctxItem.title}" removido (arquivos mantidos no Google Drive)`);
 
+        const removedProjId = ctxItem.projectId || ctxItem.id;
+        const removedDriveId = ctxItem.folderId || ctxItem.driveId || (ctxItem.item && (ctxItem.item.driveFolderId || ctxItem.item.driveFileId || ctxItem.item.id)) || null;
+        const prevSelectedProj = this.selectedProject;
+
         await this.fetchData();
-        if (ctxItem.kind === 'project' && this.selectedProject && this.selectedProject.id === (ctxItem.projectId || ctxItem.id)) {
-          this.selectProject(null);
+
+        // Limpa imediatamente flags de link em memória (pastas/arquivos live e cache da árvore lateral)
+        const clearLinkMetaOnObj = (obj) => {
+          if (!obj) return;
+          obj.hasClientLink = false;
+          delete obj.shortCode;
+          delete obj.customUrl;
+          delete obj.code;
+          delete obj.linkedProjectId;
+        };
+        if (removedDriveId) {
+          if (this.selectedProject && Array.isArray(this.selectedProject.folders)) {
+            this.selectedProject.folders.forEach(f => {
+              if (f && f.id === removedDriveId) clearLinkMetaOnObj(f);
+            });
+          }
+          if (this.selectedProject && Array.isArray(this.selectedProject.videos)) {
+            this.selectedProject.videos.forEach(v => {
+              if (v && (v.driveFileId === removedDriveId || v.id === removedDriveId || v.id === ctxItem.videoId)) clearLinkMetaOnObj(v);
+            });
+          }
+          if (this.sidebarTreeCache && typeof this.sidebarTreeCache.forEach === 'function') {
+            this.sidebarTreeCache.forEach(entry => {
+              if (entry && Array.isArray(entry.folders)) {
+                entry.folders.forEach(f => {
+                  if (f && f.id === removedDriveId) clearLinkMetaOnObj(f);
+                });
+              }
+            });
+          }
+        }
+
+        if (ctxItem.kind === 'project' && prevSelectedProj && prevSelectedProj.id === removedProjId) {
+          const fallbackDriveId = prevSelectedProj.driveFolderId || removedDriveId;
+          if (fallbackDriveId && fallbackDriveId !== 'root') {
+            await this.openCloudFolder(
+              prevSelectedProj.accountId || 'primary-google',
+              fallbackDriveId,
+              {
+                section: (this.cloudBrowseState && this.cloudBrowseState.section) || 'my_drive',
+                folderName: prevSelectedProj.name || ctxItem.title || 'Pasta',
+                forceRefresh: true
+              }
+            );
+          } else {
+            this.selectProject(null);
+          }
         } else {
           if (this.selectedProject && !this.selectedProject._isLiveCloud) {
             const refreshed = (this.data?.projects || []).find(p => p.id === this.selectedProject.id);

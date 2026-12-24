@@ -2168,10 +2168,25 @@ class EntregaApp {
     const isProtected = this.isVideoPasswordProtected(item, this.selectedProject);
     const isLockedClient = this.isVideoLockedForClient(item, this.selectedProject);
     const previewSize = (window.innerWidth || 1280) <= 640 ? 400 : 600;
-    const mosaicImgSrc = item.customThumbnailUrl
-      || (item.driveFileId
-        ? `/api/stream/preview?drive=${encodeURIComponent(item.driveFileId)}&size=${previewSize}`
-        : (item.previewUrl || item.thumbnailUrl || item.url));
+    const customCover = item.customThumbnailUrl || item.coverUrl || '';
+    const accountIdMatch = String(item.thumbnailUrl || item.url || '').match(/[?&]accountId=([^&]+)/);
+    const itemAccountId = accountIdMatch ? decodeURIComponent(accountIdMatch[1]) : (this.selectedProject && this.selectedProject.accountId && this.selectedProject.accountId !== 'primary-google' ? this.selectedProject.accountId : '');
+    const accountQuery = itemAccountId ? `&accountId=${encodeURIComponent(itemAccountId)}` : '';
+    const videoStreamSrc = isVideo ? (item.previewUrl || item.url || '') : '';
+    const videoFallbackUrl = videoStreamSrc ? `${videoStreamSrc}${this.getVideoPreviewTimecode(item)}` : '';
+    let mosaicImgSrc = '';
+    if (customCover) {
+      mosaicImgSrc = customCover;
+    } else if (item.thumbnailUrl) {
+      mosaicImgSrc = item.thumbnailUrl.includes('/api/stream/preview')
+        ? item.thumbnailUrl.replace(/([?&]size=)\d+/, `$1${previewSize}`)
+        : item.thumbnailUrl;
+    } else if (item.driveFileId && (!isVideo || !videoFallbackUrl)) {
+      mosaicImgSrc = `/api/stream/preview?drive=${encodeURIComponent(item.driveFileId)}&size=${previewSize}${accountQuery}`;
+    } else if (!isVideo) {
+      mosaicImgSrc = item.previewUrl || item.url || '';
+    }
+    const useVideoElementFallback = isVideo && !mosaicImgSrc && Boolean(videoFallbackUrl);
     const hasExplicitDims = Boolean((item.width && item.height) || /\d+\s*[x×]\s*\d+/i.test(String(item.dimensions || item.resolution || '')));
     const canAdminReorder = !this.isClientMode && !this.isSelectionMode;
     const unresolvedCount = this.getUnresolvedCommentsCount(item.id);
@@ -2211,13 +2226,22 @@ class EntregaApp {
             </div>
           </div>
         ` : `
-          <img class="mosaic-photo-img"
-               src="${mosaicImgSrc}"
-               alt="${this.escapeHtml(this.getDisplayTitle(item))}"
-               loading="${idx < 16 ? 'eager' : 'lazy'}"
-               fetchpriority="${idx < 6 ? 'high' : 'auto'}"
-               decoding="async"
-               onerror="window.handleMediaThumbError && window.handleMediaThumbError(this, '${item.driveFileId || ''}', '${isVideo ? '' : (item.url || '')}')" />
+          ${useVideoElementFallback ? `
+            <video class="mosaic-photo-img mosaic-video-preview video-preview-element"
+                   src="${videoFallbackUrl}"
+                   preload="metadata"
+                   muted
+                   playsinline
+                   onloadedmetadata="window.handleVideoPreviewMetadata && window.handleVideoPreviewMetadata(this)"></video>
+          ` : `
+            <img class="mosaic-photo-img"
+                 src="${mosaicImgSrc}"
+                 alt="${this.escapeHtml(this.getDisplayTitle(item))}"
+                 loading="${idx < 16 ? 'eager' : 'lazy'}"
+                 fetchpriority="${idx < 6 ? 'high' : 'auto'}"
+                 decoding="async"
+                 onerror="window.handleMediaThumbError && window.handleMediaThumbError(this, '${item.driveFileId || ''}', '${isVideo ? videoFallbackUrl : (item.url || '')}', ${isVideo ? 'true' : 'false'})" />
+          `}
           ${isVideo ? `
             <div class="mosaic-video-overlay-hint" aria-label="Vídeo">
               <span class="mosaic-video-play-glyph">
@@ -2274,9 +2298,9 @@ class EntregaApp {
       pool = (proj.videos || []).filter(v => !this.isVideoLockedForClient(v, proj));
     }
 
-    let slideCandidates = pool.filter(v => this.isPhotoItem(v));
+    let slideCandidates = pool.filter(v => this.isPhotoItem(v) || (this.getItemType(v) === 'video' && (v.customThumbnailUrl || v.coverUrl)));
     if (slideCandidates.length === 0) {
-      slideCandidates = pool.filter(v => this.getItemType(v) === 'video' && (v.customThumbnailUrl || v.driveFileId));
+      slideCandidates = pool.filter(v => this.getItemType(v) === 'video' && (v.customThumbnailUrl || v.coverUrl || v.thumbnailUrl || v.driveFileId));
     }
 
     const coverPhotoId = cust.coverPhotoId || proj.coverPhotoId || '';
@@ -2284,10 +2308,20 @@ class EntregaApp {
       ? (proj.videos || []).find(v => v.id === coverPhotoId && !this.isVideoLockedForClient(v, proj))
       : null;
 
-    const toHeroSrc = (item) => item.customThumbnailUrl
-      || (item.driveFileId
-        ? `/api/stream/preview?drive=${encodeURIComponent(item.driveFileId)}&size=1600`
-        : (item.previewUrl || item.thumbnailUrl || item.url));
+    const projAccountQuery = (proj && proj.accountId && proj.accountId !== 'primary-google')
+      ? `&accountId=${encodeURIComponent(proj.accountId)}`
+      : '';
+    const toHeroSrc = (item) => {
+      const customCover = item.customThumbnailUrl || item.coverUrl;
+      if (customCover) return customCover;
+      if (item.thumbnailUrl && item.thumbnailUrl.includes('/api/stream/preview')) {
+        return item.thumbnailUrl.replace(/([?&]size=)\d+/, '$11600');
+      }
+      if (item.driveFileId) {
+        return `/api/stream/preview?drive=${encodeURIComponent(item.driveFileId)}&size=1600${projAccountQuery}`;
+      }
+      return item.previewUrl || item.thumbnailUrl || item.url;
+    };
 
     const slideUrls = [];
     if (coverPhotoObj) {
@@ -10437,23 +10471,26 @@ class EntregaApp {
 
         const videosMap = new Map((proj.videos || []).map(v => [v.id, v]));
 
-        // Verifica SEMPRE a proporção real da imagem carregada (inclusive com rotação EXIF), sem pular itens com data-has-dims="1"
+        // Verifica SEMPRE a proporção real da imagem/vídeo carregado (inclusive com rotação EXIF), sem pular itens com data-has-dims="1"
         mosaicEl.querySelectorAll('.mosaic-photo-tile').forEach(tile => {
-          const img = tile.querySelector('.mosaic-photo-img');
-          if (!img) return;
+          const mediaEl = tile.querySelector('.mosaic-photo-img');
+          if (!mediaEl) return;
           const vidId = tile.getAttribute('data-video-id');
           const itemObj = videosMap.get(vidId);
           const isVideoTile = tile.getAttribute('data-type') === 'video';
+          const isVideoTag = mediaEl.tagName === 'VIDEO';
 
           const applyNaturalRatio = () => {
-            if (!img.naturalWidth || !img.naturalHeight || !vidId) return;
+            const natW = isVideoTag ? mediaEl.videoWidth : mediaEl.naturalWidth;
+            const natH = isVideoTag ? mediaEl.videoHeight : mediaEl.naturalHeight;
+            if (!natW || !natH || !vidId) return;
             // Para vídeos que já possuem width/height confiáveis de videoMediaMetadata, evita distorção caso a thumb do Drive tenha barras
             if (isVideoTile && itemObj && Number(itemObj.width) > 0 && Number(itemObj.height) > 0) {
               const metaRatio = Math.min(3.2, Math.max(0.35, Number(itemObj.width) / Number(itemObj.height)));
               this._measuredPhotoRatios.set(vidId, metaRatio);
               return;
             }
-            const realRatio = Math.min(3.2, Math.max(0.35, img.naturalWidth / img.naturalHeight));
+            const realRatio = Math.min(3.2, Math.max(0.35, natW / natH));
             const prevRatio = parseFloat(tile.getAttribute('data-ratio') || '1.5');
             this._measuredPhotoRatios.set(vidId, realRatio);
             if (Math.abs(realRatio - prevRatio) > 0.02) {
@@ -10461,10 +10498,16 @@ class EntregaApp {
             }
           };
 
-          if (img.complete && img.naturalWidth > 0) {
+          if (isVideoTag) {
+            if (mediaEl.videoWidth > 0 && mediaEl.videoHeight > 0) {
+              applyNaturalRatio();
+            } else {
+              mediaEl.addEventListener('loadedmetadata', applyNaturalRatio, { once: true });
+            }
+          } else if (mediaEl.complete && mediaEl.naturalWidth > 0) {
             applyNaturalRatio();
           } else {
-            img.addEventListener('load', applyNaturalRatio, { once: true });
+            mediaEl.addEventListener('load', applyNaturalRatio, { once: true });
           }
         });
 
@@ -18657,12 +18700,14 @@ window.alert = function (message, title) {
 };
 
 // Global thumbnail error fallback for mobile/Drive rate-limits
-window.handleMediaThumbError = function (imgEl, driveFileId, fallbackStreamUrl) {
+window.handleMediaThumbError = function (imgEl, driveFileId, fallbackStreamUrl, isVideo = false) {
   if (!imgEl) return;
   const stage = parseInt(imgEl.dataset.fallbackStage || '0', 10);
   if (stage === 0 && driveFileId) {
     imgEl.dataset.fallbackStage = '1';
-    const previewUrl = `/api/stream/preview?drive=${encodeURIComponent(driveFileId)}&size=600&retry=1`;
+    const acctMatch = String(imgEl.src || '').match(/[?&]accountId=([^&]+)/);
+    const acctParam = acctMatch ? `&accountId=${acctMatch[1]}` : '';
+    const previewUrl = `/api/stream/preview?drive=${encodeURIComponent(driveFileId)}&size=600&retry=1${acctParam}`;
     if (imgEl.src !== window.location.origin + previewUrl) {
       imgEl.src = previewUrl;
       return;
@@ -18670,6 +18715,23 @@ window.handleMediaThumbError = function (imgEl, driveFileId, fallbackStreamUrl) 
   }
   if (stage <= 1 && fallbackStreamUrl) {
     imgEl.dataset.fallbackStage = '2';
+    if (isVideo) {
+      const videoEl = document.createElement('video');
+      videoEl.className = imgEl.className ? `${imgEl.className} mosaic-video-preview video-preview-element` : 'mosaic-photo-img mosaic-video-preview video-preview-element';
+      videoEl.src = fallbackStreamUrl;
+      videoEl.preload = 'metadata';
+      videoEl.muted = true;
+      videoEl.playsInline = true;
+      videoEl.setAttribute('muted', '');
+      videoEl.setAttribute('playsinline', '');
+      videoEl.addEventListener('loadedmetadata', () => {
+        if (window.handleVideoPreviewMetadata) window.handleVideoPreviewMetadata(videoEl);
+      }, { once: true });
+      if (imgEl.parentNode) {
+        imgEl.parentNode.replaceChild(videoEl, imgEl);
+      }
+      return;
+    }
     imgEl.src = fallbackStreamUrl;
     return;
   }

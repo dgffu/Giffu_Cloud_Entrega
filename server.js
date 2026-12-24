@@ -246,17 +246,28 @@ function applyMirror(target, draft) {
   (draft.videos || []).forEach(v => {
     const key = v.driveFileId || v.id;
     const prev = oldVideosMap.get(key);
-    if (!prev) return;
+    if (!prev) {
+      const persistedCover = resolvePersistedCustomCoverUrl(v.id, v.driveFileId);
+      if (persistedCover) {
+        v.customThumbnailUrl = persistedCover;
+        v.coverUrl = persistedCover;
+        v.thumbnailUrl = persistedCover;
+        v.hasCustomCover = true;
+      }
+      return;
+    }
     if (!v.shortCode && prev.shortCode) v.shortCode = prev.shortCode;
     if (v.allowComments === undefined && prev.allowComments !== undefined) v.allowComments = prev.allowComments;
     if (v.allowShare === undefined && prev.allowShare !== undefined) v.allowShare = prev.allowShare;
     if (v.hideBrandName === undefined && prev.hideBrandName !== undefined) v.hideBrandName = prev.hideBrandName;
     if (v.password === undefined && prev.password) v.password = prev.password;
     if (v.color === undefined && prev.color) v.color = prev.color;
-    if (prev.customThumbnailUrl) {
-      v.customThumbnailUrl = prev.customThumbnailUrl;
-      v.coverUrl = prev.coverUrl || prev.customThumbnailUrl;
-      v.thumbnailUrl = prev.customThumbnailUrl;
+    const prevCover = prev.customThumbnailUrl || prev.coverUrl || resolvePersistedCustomCoverUrl(v.id, v.driveFileId);
+    if (prevCover) {
+      v.customThumbnailUrl = prevCover;
+      v.coverUrl = prev.coverUrl || prevCover;
+      v.thumbnailUrl = prevCover;
+      v.hasCustomCover = true;
     }
     if ((!v.width || !v.height) && prev.width && prev.height) {
       v.width = prev.width;
@@ -967,7 +978,17 @@ app.get('/api/cloud/accounts/:accountId/stream-list', requireAuthor, async (req,
         });
         const enrichedItems = (chunk.items || []).map(it => {
           const link = linkIdx.byFileId.get(it.driveFileId || it.id) || null;
-          return link ? { ...it, ...link } : { ...it, hasClientLink: false };
+          const merged = link ? { ...it, ...link } : { ...it, hasClientLink: false };
+          if (!merged.customThumbnailUrl && !merged.coverUrl) {
+            const persistedCover = resolvePersistedCustomCoverUrl(merged.id, merged.driveFileId);
+            if (persistedCover) {
+              merged.customThumbnailUrl = persistedCover;
+              merged.coverUrl = persistedCover;
+              merged.thumbnailUrl = persistedCover;
+              merged.hasCustomCover = true;
+            }
+          }
+          return merged;
         });
         writeLine({
           type: 'chunk',
@@ -2182,6 +2203,23 @@ app.post('/api/projects/:id/videos/:videoId/cover', requireAuthor, async (req, r
     video.thumbnailUrl = coverUrl;
     video.hasCustomCover = true;
 
+    if (video.driveFileId) {
+      for (const otherProj of (userDb.projects || [])) {
+        if (!otherProj || otherProj.id === project.id) continue;
+        let touched = false;
+        for (const ov of (otherProj.videos || [])) {
+          if (ov && ov.driveFileId === video.driveFileId) {
+            ov.customThumbnailUrl = coverUrl;
+            ov.coverUrl = coverUrl;
+            ov.thumbnailUrl = coverUrl;
+            ov.hasCustomCover = true;
+            touched = true;
+          }
+        }
+        if (touched) otherProj.updatedAt = new Date().toISOString();
+      }
+    }
+
     project.updatedAt = new Date().toISOString();
     storage.saveUserDb(req.user.id, userDb);
 
@@ -2221,6 +2259,23 @@ app.delete('/api/projects/:id/videos/:videoId/cover', requireAuthor, async (req,
       delete video.thumbnailUrl;
     }
 
+    if (video.driveFileId) {
+      for (const otherProj of (userDb.projects || [])) {
+        if (!otherProj || otherProj.id === project.id) continue;
+        let touched = false;
+        for (const ov of (otherProj.videos || [])) {
+          if (ov && ov.driveFileId === video.driveFileId) {
+            delete ov.customThumbnailUrl;
+            delete ov.coverUrl;
+            delete ov.hasCustomCover;
+            if (ov.type === 'video') delete ov.thumbnailUrl;
+            touched = true;
+          }
+        }
+        if (touched) otherProj.updatedAt = new Date().toISOString();
+      }
+    }
+
     project.updatedAt = new Date().toISOString();
     storage.saveUserDb(req.user.id, userDb);
 
@@ -2246,6 +2301,12 @@ app.get('/api/covers/:fileName', (req, res) => {
 });
 
 // Helpers para Open Graph e pré-visualizações ricas de links (WhatsApp, Telegram, redes sociais)
+function resolvePersistedCustomCoverUrl(videoId, driveFileId) {
+  const foundPath = findCustomCoverFile(videoId, driveFileId);
+  if (!foundPath) return null;
+  return `/api/covers/${path.basename(foundPath)}`;
+}
+
 function findCustomCoverFile(videoId, driveFileId) {
   try {
     const candidates = [];

@@ -17048,10 +17048,10 @@ class EntregaApp {
             ctxItem.item.fileName = newName;
           }
         } else if (ctxItem.type === 'project') {
-          await window.API.updateProject(ctxItem.id, { name: newName });
+          await window.API.updateProject(ctxItem.id, { name: newName, renameInDrive: true });
           ctxItem.item.name = newName;
         } else if (ctxItem.type === 'folder') {
-          await window.API.setFolderComments(ctxItem.projectId, ctxItem.id, ctxItem.item.allowComments, newName);
+          await window.API.setFolderComments(ctxItem.projectId, ctxItem.id, ctxItem.item.allowComments, newName, undefined, undefined, undefined, undefined, { renameInDrive: true });
           ctxItem.item.name = newName;
         } else if (ctxItem.type === 'file') {
           await window.API.setVideoComments(ctxItem.projectId, ctxItem.id, ctxItem.item.allowComments, newName);

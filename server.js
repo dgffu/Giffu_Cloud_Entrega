@@ -1527,7 +1527,7 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
 
   const {
     name, clientName, driveLink, password, allowComments, allowShare, hideBrandName, photoMosaic, year, category, divisionId, color,
-    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, fastPhotoPreview, customUrl, customLogoBase64, removeCustomLogo
+    customTitle, customSubtitle, customTheme, allowClientViewSwitch, showPageHeader, fastPhotoPreview, customUrl, customLogoBase64, removeCustomLogo, renameInDrive
   } = req.body;
 
   if (customUrl !== undefined && String(customUrl).trim()) {
@@ -1563,9 +1563,21 @@ app.put('/api/projects/:id', requireAuthor, async (req, res) => {
   if (name && name !== existing.name) {
     existing.name = name.trim();
     existing.slug = generateSlug(name);
-    if (existing.driveFolderId) {
+    // Atualiza também o título exibido nos favoritos/categorias da barra lateral
+    (currentDb.categories || []).forEach(cat => {
+      (cat.items || []).forEach(it => {
+        if (it && (it.projectId === existing.id || (existing.driveFolderId && it.driveId === existing.driveFolderId))) {
+          it.name = existing.name;
+        }
+      });
+    });
+    // Renomear no Google Drive acontece EXCLUSIVAMENTE pela ação "Renomear" (renameInDrive: true)
+    if (renameInDrive === true && existing.driveFolderId) {
       try {
-        await driveApi.renameFile(userDb, existing.driveFolderId, existing.name);
+        const driveCtx = (existing.accountId && existing.accountId !== 'primary-google')
+          ? google.makeAccountContext(userDb, existing.accountId)
+          : userDb;
+        await driveApi.renameFile(driveCtx, existing.driveFolderId, existing.name);
         existing.driveFolderName = existing.name;
       } catch (err) {
         console.warn('Erro ao renomear pasta raiz no Google Drive:', err.message);
@@ -1717,9 +1729,12 @@ app.put('/api/projects/:id/folders/:folderId/comments', requireAuthor, async (re
     const newFolderName = name.trim();
     if (folder.name !== newFolderName) {
       folder.name = newFolderName;
-      if (folder.id) {
+      if (req.body && req.body.renameInDrive === true && folder.id) {
         try {
-          await driveApi.renameFile(userDb, folder.id, newFolderName);
+          const driveCtx = (project.accountId && project.accountId !== 'primary-google')
+            ? google.makeAccountContext(userDb, project.accountId)
+            : userDb;
+          await driveApi.renameFile(driveCtx, folder.id, newFolderName);
         } catch (err) {
           console.warn('Erro ao renomear pasta no Google Drive:', err.message);
         }
